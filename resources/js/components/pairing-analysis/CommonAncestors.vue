@@ -14,19 +14,21 @@ defineProps<{
     ancestors: PairingAnalysisReport['common_ancestors'];
     // The pair has bred the bird this is shown for (its pedigree), rather than a pairing being planned
     bred?: boolean;
+    // Without its card and heading, e.g. inside a fold
+    bare?: boolean;
 }>();
 </script>
 
 <template>
-    <Card>
-        <CardHeader>
+    <component :is="bare ? 'div' : Card">
+        <CardHeader v-if="!bare">
             <CardTitle>Common ancestors</CardTitle>
             <CardDescription
                 >Birds found in both the sire's and the dam's pedigree, and how
                 much each adds to the COI.</CardDescription
             >
         </CardHeader>
-        <CardContent>
+        <component :is="bare ? 'div' : CardContent">
             <div v-if="ancestors.length" class="divide-y rounded-lg border">
                 <BirdRow
                     v-for="row in ancestors"
@@ -69,6 +71,6 @@ defineProps<{
                 {{ bred ? "this bird's" : "the youngster's" }} pedigree: S =
                 sire, D = dam. "SDS" is the sire's dam's sire.
             </p>
-        </CardContent>
-    </Card>
+        </component>
+    </component>
 </template>

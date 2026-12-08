@@ -11,7 +11,7 @@ import {
     SidebarMenu,
     SidebarMenuItem,
 } from '@/components/ui/sidebar';
-import { mainNavItems } from '@/lib/navigation';
+import { navGroups } from '@/lib/navigation';
 import { urlIsActive } from '@/lib/utils';
 import { dashboard } from '@/routes';
 import type { AppPageProps } from '@/types';
@@ -35,12 +35,22 @@ const page = usePage<AppPageProps>();
             </Link>
         </SidebarHeader>
 
-        <SidebarContent class="px-3 py-4">
-            <!-- Main Navigation -->
-            <div class="mb-6">
+        <SidebarContent class="gap-5 px-3 py-4">
+            <!-- Pages grouped by job: Loft, Breeding, Compete -->
+            <nav
+                v-for="group in navGroups"
+                :key="group.title ?? 'top'"
+                :aria-label="group.title ?? 'Home'"
+            >
+                <p
+                    v-if="group.title"
+                    class="px-3 pb-1.5 text-[11px] font-bold tracking-widest text-sidebar-foreground/60 uppercase group-data-[collapsible=icon]:hidden"
+                >
+                    {{ group.title }}
+                </p>
                 <SidebarMenu class="space-y-1">
                     <SidebarMenuItem
-                        v-for="item in mainNavItems"
+                        v-for="item in group.items"
                         :key="item.title"
                     >
                         <Link
@@ -78,7 +88,7 @@ const page = usePage<AppPageProps>();
                         </Link>
                     </SidebarMenuItem>
                 </SidebarMenu>
-            </div>
+            </nav>
         </SidebarContent>
 
         <SidebarFooter class="border-t border-sidebar-border p-3">

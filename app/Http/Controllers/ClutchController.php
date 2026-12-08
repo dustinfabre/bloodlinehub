@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\Clutch;
 use App\Models\Pairing;
 use App\Models\Pigeon;
+use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
 
@@ -41,7 +42,7 @@ class ClutchController extends Controller
         // Update pairing's current clutch number
         $pairing->update(['current_clutch_number' => $nextClutchNumber]);
 
-        return redirect()->route('pairings.show', $pairing)
+        return $this->redirectAfterSave($request, $pairing)
             ->with('success', 'Clutch added successfully.');
     }
 
@@ -92,7 +93,7 @@ class ClutchController extends Controller
             }
         }
 
-        return redirect()->route('pairings.show', $pairing)
+        return $this->redirectAfterSave($request, $pairing)
             ->with('success', 'Clutch updated successfully.');
     }
 
@@ -110,14 +111,25 @@ class ClutchController extends Controller
 
         // Cannot delete if there are offspring associated
         if ($clutch->offspring()->count() > 0) {
-            return redirect()->route('pairings.show', $pairing)
+            return $this->redirectAfterSave($request, $pairing)
                 ->with('error', 'Cannot delete clutch with offspring records.');
         }
 
         $clutch->delete();
 
-        return redirect()->route('pairings.show', $pairing)
+        return $this->redirectAfterSave($request, $pairing)
             ->with('success', 'Clutch deleted successfully.');
+    }
+
+    /**
+     * Back to the pair, or with return_to=back to the page the change was made on (Home, the breeding board), so a
+     * quick "Hatched today" or "Mark clear" keeps the user where they were.
+     */
+    private function redirectAfterSave(Request $request, Pairing $pairing): RedirectResponse
+    {
+        return $request->input('return_to') === 'back'
+            ? back()
+            : redirect()->route('pairings.show', $pairing);
     }
 
     /**

@@ -72,11 +72,11 @@ class SecurityAuditFixesTest extends TestCase
     {
         $this->actingAs($this->me)
             ->get(route('pairings.index', ['per_page' => 100000]))
-            ->assertInertia(fn (Assert $page) => $page->where('pairings.per_page', 20));
+            ->assertInertia(fn (Assert $page) => $page->where('pairings.per_page', 50));
 
         $this->actingAs($this->me)
-            ->get(route('pairings.index', ['per_page' => 50]))
-            ->assertInertia(fn (Assert $page) => $page->where('pairings.per_page', 50));
+            ->get(route('pairings.index', ['per_page' => 20]))
+            ->assertInertia(fn (Assert $page) => $page->where('pairings.per_page', 20));
     }
 
     public function test_cannot_pair_another_users_birds(): void

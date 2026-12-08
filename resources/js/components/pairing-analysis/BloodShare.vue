@@ -15,12 +15,14 @@ defineProps<{
     ancestors: PairingAnalysisReport['influential_ancestors'];
     // The pair has bred the bird this is shown for (its pedigree), rather than a pairing being planned
     bred?: boolean;
+    // Without its card and heading, e.g. inside a fold
+    bare?: boolean;
 }>();
 </script>
 
 <template>
-    <Card>
-        <CardHeader>
+    <component :is="bare ? 'div' : Card">
+        <CardHeader v-if="!bare">
             <CardTitle>Blood share</CardTitle>
             <CardDescription>
                 How much of each ancestor
@@ -30,7 +32,7 @@ defineProps<{
                 {{ bred ? 'this bird' : 'this pairing' }} is line-bred on.
             </CardDescription>
         </CardHeader>
-        <CardContent>
+        <component :is="bare ? 'div' : CardContent">
             <div v-if="ancestors.length" class="divide-y rounded-lg border">
                 <BirdRow
                     v-for="row in ancestors"
@@ -69,6 +71,6 @@ defineProps<{
                         : "Not enough pedigree recorded yet. Add the parents' ancestors to see this."
                 }}
             </p>
-        </CardContent>
-    </Card>
+        </component>
+    </component>
 </template>

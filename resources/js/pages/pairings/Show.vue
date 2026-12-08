@@ -1,1199 +1,1447 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue';
-import { Head, Link, router, useForm } from '@inertiajs/vue3';
-import AppLayout from '@/layouts/AppLayout.vue';
+// A pair: its cock and hen, the clutch in the nest now as a timeline with the next step, and every earlier clutch
+// with the youngsters it gave.
 import GoldenPairBadge from '@/components/GoldenPairBadge.vue';
+import InputError from '@/components/InputError.vue';
 import MeritBadge from '@/components/MeritBadge.vue';
+import {
+    Dialog,
+    DialogContent,
+    DialogDescription,
+    DialogTitle,
+} from '@/components/ui/dialog';
+import {
+    DropdownMenu,
+    DropdownMenuContent,
+    DropdownMenuItem,
+    DropdownMenuSeparator,
+    DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import { useNestActions } from '@/composables/useNestActions';
+import AppLayout from '@/layouts/AppLayout.vue';
+import { formatDay, parseDay } from '@/lib/races';
+import {
+    destroy as pairingsDestroy,
+    edit as pairingsEdit,
+    endSession as pairingsEndSession,
+    index as pairingsIndex,
+    show as pairingsShow,
+} from '@/routes/pairings';
+import {
+    destroy as clutchDestroy,
+    store as clutchStore,
+    update as clutchUpdate,
+} from '@/routes/pairings/clutches';
+import { show as pigeonsShow } from '@/routes/pigeons';
+import type { BreadcrumbItem } from '@/types';
+import type { NestState } from '@/types/breeding';
+import type { NestClutch } from '@/types/dashboard';
 import type { GoldenPairInfo } from '@/types/lineage';
-import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
-import { Textarea } from '@/components/ui/textarea';
-import { Checkbox } from '@/components/ui/checkbox';
-import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card';
-import { Badge } from '@/components/ui/badge';
-import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
-import { index as pairingsIndex, edit as pairingsEdit, endSession as pairingsEndSession, show as pairingsShow } from '@/routes/pairings';
-import { create as pigeonsCreate, show as pigeonsShow, store } from '@/routes/pigeons';
-import { store as clutchStore, update as clutchUpdate, destroy as clutchDestroy } from '@/routes/pairings/clutches';
-import { type BreadcrumbItem } from '@/types';
-import { useToast } from '@/composables/useToast';
+import { Head, Link, router, useForm } from '@inertiajs/vue3';
+import {
+    Check,
+    Ellipsis,
+    Flag,
+    LoaderCircle,
+    Pencil,
+    Plus,
+    Trash2,
+} from 'lucide-vue-next';
+import { computed, ref } from 'vue';
+import { toast } from 'vue-sonner';
 
-interface Pigeon {
+interface Bird {
     id: number;
-    name: string;
-    ring_number: string;
-    bloodline?: string;
-    hatch_date?: string;
-    clutch_id?: number;
+    name: string | null;
+    ring_number: string | null;
+    bloodline?: string | null;
+    color?: string | null;
+    gender?: string | null;
+    clutch_id?: number | null;
+}
+
+interface OtherPair {
+    id: number;
+    pair_name: string | null;
+    sire: Bird | null;
+    dam: Bird | null;
+}
+
+// Another pair together now: to foster eggs to, or whose eggs are raised here
+interface ActivePair {
+    id: number;
+    pair_name: string | null;
+    sire_name: string | null;
+    dam_name: string | null;
 }
 
 interface Clutch {
     id: number;
     pairing_id: number;
     clutch_number: number;
-    eggs_laid_date?: string;
-    hatched_date?: string;
-    status: 'pending' | 'successful' | 'unsuccessful';
-    notes?: string;
+    eggs_laid_date: string | null;
+    hatched_date: string | null;
+    status: NestClutch['status'];
+    notes: string | null;
     is_fostered: boolean;
-    biological_pairing_id?: number;
-    biological_parents?: {
-        id: number;
-        pair_name: string;
-        sire: Pigeon;
-        dam: Pigeon;
-    };
-    pairing?: {
-        id: number;
-        pair_name: string;
-        sire: Pigeon;
-        dam: Pigeon;
-    };
-    created_at: string;
-    updated_at: string;
+    biological_pairing_id: number | null;
+    success_location_id?: number | null;
+    success_location?: { id: number; name: string } | null;
+    // Eggs of another pair, raised here
+    biological_parents?: OtherPair | null;
+    // The pair raising this pair's eggs (on foster_clutches)
+    pairing?: OtherPair | null;
 }
 
-interface Pairing {
-    id: number;
-    pair_name: string;
-    status: 'active' | 'inactive';
-    current_clutch_number: number;
-    started_at: string;
-    ended_at?: string;
-    sire: Pigeon;
-    dam: Pigeon;
-    offspring: Pigeon[];
-    clutches: Clutch[];
-    foster_clutches?: Clutch[];
-}
-
-interface Props {
-    pairing: Pairing;
+const props = defineProps<{
+    today: string;
+    pairing: {
+        id: number;
+        pair_name: string | null;
+        status: 'active' | 'inactive';
+        started_at: string | null;
+        ended_at: string | null;
+        sire: Bird;
+        dam: Bird;
+        breeding_location: { id: number; name: string } | null;
+        offspring: Bird[];
+        clutches: Clutch[];
+        foster_clutches?: Clutch[];
+    };
+    // The nest now, while the pair is together
+    nest: NestState | null;
     // Golden Pair status of this cock and hen, from their youngsters' merits
     goldenPair: GoldenPairInfo;
-    activePairings: Array<{
-        id: number;
-        pair_name: string;
-        sire_name: string;
-        dam_name: string;
-    }>;
-    locations: Array<{
-        id: number;
-        name: string;
-        type: string;
-    }>;
-}
+    activePairings: ActivePair[];
+    locations: { id: number; name: string; type: string }[];
+}>();
 
-const props = defineProps<Props>();
+const birdLabel = (bird: Bird | null | undefined) =>
+    bird ? bird.ring_number || bird.name || 'Unnamed' : '?';
+
+const pairName = (pair: OtherPair | null | undefined) =>
+    pair
+        ? pair.pair_name || `${birdLabel(pair.sire)} × ${birdLabel(pair.dam)}`
+        : 'another pair';
+
+const name = computed(
+    () =>
+        props.pairing.pair_name ||
+        `${birdLabel(props.pairing.sire)} × ${birdLabel(props.pairing.dam)}`,
+);
 
 const breadcrumbs: BreadcrumbItem[] = [
     { title: 'Breeding', href: pairingsIndex().url },
-    { title: props.pairing.pair_name, href: pairingsShow({ pairing: props.pairing.id }).url },
+    { title: name.value, href: pairingsShow(props.pairing.id).url },
 ];
 
-const showAddClutch = ref(false);
-const showEditClutch = ref(false);
-const showDeleteClutch = ref(false);
-const showEndSession = ref(false);
-const showAddOffspring = ref(false);
-const showFosterTo = ref(false);
-const selectedClutch = ref<Clutch | null>(null);
-const fosterToTargetPairingId = ref('');
+const active = computed(() => props.pairing.status === 'active');
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+const day = (value: string | null | undefined) => value?.slice(0, 10) ?? '';
 
-const ringSuggestions = ref<string[]>([]);
-let ringDebounceTimer: ReturnType<typeof setTimeout> | null = null;
-
-const { success } = useToast();
-
-const getTodayDate = () => {
-    const today = new Date();
-    return today.toISOString().split('T')[0];
+const addDays = (value: string, days: number) => {
+    const date = parseDay(value);
+    date.setDate(date.getDate() + days);
+    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 };
+const daysBetween = (from: string, to: string) =>
+    Math.round((parseDay(to).getTime() - parseDay(from).getTime()) / 86400000);
 
-const formatDateForInput = (date: string | undefined) => {
-    if (!date) return '';
-    // Handle both YYYY-MM-DD and full ISO date formats
-    return date.split('T')[0];
-};
+const subtitle = computed(() =>
+    [
+        props.pairing.started_at
+            ? `Together since ${formatDay(props.pairing.started_at)}`
+            : null,
+        props.pairing.breeding_location?.name,
+        active.value
+            ? 'Active'
+            : `Ended${props.pairing.ended_at ? ` ${formatDay(props.pairing.ended_at)}` : ''}`,
+    ]
+        .filter(Boolean)
+        .join(' · '),
+);
 
-const clutchForm = useForm({
-    eggs_laid_date: getTodayDate(),
-    hatched_date: '',
-    notes: '',
-    is_fostered: false,
-    biological_pairing_id: '' as string,
+const SEX: Record<string, string> = { male: 'Cock', female: 'Hen' };
+
+const parents = computed(() =>
+    [
+        { role: 'SIRE · COCK', bird: props.pairing.sire },
+        { role: 'DAM · HEN', bird: props.pairing.dam },
+    ].map(({ role, bird }) => ({
+        role,
+        bird,
+        title: bird.ring_number || bird.name || 'Unnamed',
+        name: bird.ring_number ? bird.name : null,
+        line: [bird.bloodline, bird.color].filter(Boolean).join(' • '),
+    })),
+);
+
+const youngstersOf = (clutchId: number) =>
+    props.pairing.offspring.filter((bird) => bird.clutch_id === clutchId);
+
+const stats = computed(() => [
+    { label: 'clutches', value: props.pairing.clutches.length },
+    { label: 'youngsters', value: props.pairing.offspring.length },
+    { label: 'winners', value: props.goldenPair.winner_count, gold: true },
+    {
+        label: 'raised by others',
+        value: props.pairing.foster_clutches?.length ?? 0,
+    },
+]);
+
+// ---- The clutch in the nest now ----
+
+const { busy, eggsLaid, hatchedToday, markClear, markWeaned, ringHref } =
+    useNestActions();
+
+const current = computed(() =>
+    props.nest && props.nest.stage !== 'empty' && props.nest.clutch
+        ? (props.pairing.clutches.find(
+              (clutch) => clutch.id === props.nest!.clutch!.id,
+          ) ?? null)
+        : null,
+);
+
+type StepState = 'done' | 'current' | 'late' | 'next';
+
+const timeline = computed(() => {
+    const clutch = current.value;
+    const nest = props.nest;
+    if (!clutch || !nest) return [];
+    const laid = day(clutch.eggs_laid_date);
+    const hatched = day(clutch.hatched_date);
+    const overdue = nest.task === 'clear';
+    const ringed = nest.ringed;
+
+    return [
+        {
+            label: 'Eggs laid',
+            when: laid ? formatDay(laid) : 'Date not recorded',
+            state: 'done' as StepState,
+        },
+        {
+            label: 'Hatched',
+            when: hatched
+                ? `${formatDay(hatched)}${laid ? ` · day ${daysBetween(laid, hatched)}` : ''}`
+                : laid
+                  ? overdue
+                      ? `Day ${nest.day} and no hatch: the eggs are likely clear`
+                      : `Due ${formatDay(addDays(laid, 17))}, day 17`
+                  : 'About 17 days after laying',
+            state: (hatched
+                ? 'done'
+                : overdue
+                  ? 'late'
+                  : 'current') as StepState,
+        },
+        {
+            label: ringed
+                ? `${plural(ringed, 'youngster')} ringed`
+                : 'Ring them',
+            when: hatched
+                ? ringed
+                    ? 'Entered as pigeons'
+                    : `From ${formatDay(addDays(hatched, 5))}, day 5`
+                : 'From day 5 after hatching',
+            state: (!hatched
+                ? 'next'
+                : ringed
+                  ? 'done'
+                  : 'current') as StepState,
+        },
+        {
+            label: 'Weaned',
+            when: hatched
+                ? `Around ${formatDay(addDays(hatched, 28))}`
+                : 'At about four weeks',
+            state: (hatched && ringed ? 'current' : 'next') as StepState,
+        },
+    ];
 });
 
-const editClutchForm = useForm({
-    eggs_laid_date: '',
-    hatched_date: '',
-    status: 'pending' as 'pending' | 'successful' | 'unsuccessful',
-    notes: '',
-    is_fostered: false,
-    biological_pairing_id: '' as string,
-    success_location_id: '' as string,
-});
-
-const fosterToForm = useForm({
-    eggs_laid_date: '',
-    notes: '',
-    is_fostered: true as boolean,
-    biological_pairing_id: '' as string,
-});
-
-const offspringForm = useForm({
-    ring_number: '',
-    personal_number: '',
-    color: '',
-    gender: '',
-    sire_id: null as number | null,
-    dam_id: null as number | null,
-    clutch_id: null as number | null,
-    hatch_date: '',
-    name: '',
-    bloodline: '',
-    status: 'stock',
-    remarks: '',
-    notes: '',
-});
-
-// Suggest ring numbers as the breeder types (set up after offspringForm exists)
-watch(() => offspringForm.ring_number, (value) => {
-    if (ringDebounceTimer) clearTimeout(ringDebounceTimer);
-    const prefix = value.toUpperCase().trim();
-    if (prefix.length < 2) {
-        ringSuggestions.value = [];
-        return;
-    }
-    ringDebounceTimer = setTimeout(async () => {
-        try {
-            const res = await fetch(`/pigeons/suggest-ring-number?prefix=${encodeURIComponent(prefix)}`);
-            const data = await res.json();
-            ringSuggestions.value = data.suggestions ?? [];
-        } catch {
-            ringSuggestions.value = [];
-        }
-    }, 300);
-});
-
-const addClutch = () => {
-    clutchForm.post(clutchStore({ pairing: props.pairing.id }).url, {
-        preserveScroll: true,
-        onSuccess: () => {
-            clutchForm.reset();
-            showAddClutch.value = false;
-            success('Clutch added successfully!');
-        },
-    });
-};
-
-const openEditClutch = (clutch: Clutch) => {
-    selectedClutch.value = clutch;
-    editClutchForm.eggs_laid_date = formatDateForInput(clutch.eggs_laid_date);
-    editClutchForm.hatched_date = clutch.hatched_date ? formatDateForInput(clutch.hatched_date) : getTodayDate();
-    editClutchForm.status = clutch.status;
-    editClutchForm.notes = clutch.notes || '';
-    editClutchForm.is_fostered = clutch.is_fostered || false;
-    editClutchForm.biological_pairing_id = clutch.biological_pairing_id ? clutch.biological_pairing_id.toString() : '';
-    editClutchForm.success_location_id = (clutch as any).success_location_id ? String((clutch as any).success_location_id) : '';
-    showEditClutch.value = true;
-};
-
-const updateClutch = () => {
-    if (!selectedClutch.value) return;
-    
-    editClutchForm.patch(clutchUpdate({ pairing: props.pairing.id, clutch: selectedClutch.value.id }).url, {
-        preserveScroll: true,
-        onSuccess: () => {
-            editClutchForm.reset();
-            showEditClutch.value = false;
-            selectedClutch.value = null;
-            success('Clutch updated successfully!');
-        },
-    });
-};
-
-const hatchToday = () => {
-    editClutchForm.hatched_date = getTodayDate();
-};
-
-const quickHatchClutch = (clutch: Clutch) => {
-    router.patch(clutchUpdate({ pairing: props.pairing.id, clutch: clutch.id }).url, {
-        eggs_laid_date: formatDateForInput(clutch.eggs_laid_date),
-        hatched_date: getTodayDate(),
-        status: clutch.status,
-        notes: clutch.notes ?? '',
-        is_fostered: clutch.is_fostered,
-        biological_pairing_id: clutch.biological_pairing_id ?? '',
-    }, {
-        preserveScroll: true,
-        onSuccess: () => {
-            success('Clutch hatched successfully!');
-        },
-    });
-};
-
-const openDeleteClutch = (clutch: Clutch) => {
-    selectedClutch.value = clutch;
-    showDeleteClutch.value = true;
-};
-
-const deleteClutch = () => {
-    if (!selectedClutch.value) return;
-    
-    router.delete(clutchDestroy({ pairing: props.pairing.id, clutch: selectedClutch.value.id }).url, {
-        preserveScroll: true,
-        onSuccess: () => {
-            showDeleteClutch.value = false;
-            selectedClutch.value = null;
-            success('Clutch deleted successfully!');
-        },
-    });
-};
-
-const openFosterTo = (clutch: Clutch) => {
-    selectedClutch.value = clutch;
-    fosterToForm.eggs_laid_date = formatDateForInput(clutch.eggs_laid_date);
-    fosterToForm.notes = '';
-    fosterToForm.biological_pairing_id = props.pairing.id.toString();
-    fosterToTargetPairingId.value = '';
-    showFosterTo.value = true;
-};
-
-const submitFosterTo = () => {
-    if (!fosterToTargetPairingId.value) return;
-    fosterToForm.post(clutchStore({ pairing: parseInt(fosterToTargetPairingId.value) }).url, {
-        preserveScroll: true,
-        onSuccess: () => {
-            fosterToForm.reset();
-            showFosterTo.value = false;
-            selectedClutch.value = null;
-            success('Clutch fostered successfully!');
-        },
-    });
-};
-
-const addOffspringToClutch = (clutch: Clutch) => {
-    selectedClutch.value = clutch;
-    // Reset form first
-    offspringForm.clearErrors();
-    offspringForm.reset();
-    ringSuggestions.value = [];
-    
-    // Use biological parents if this is a fostered clutch, otherwise use foster parents
-    const biologicalParents = clutch.is_fostered && clutch.biological_parents 
-        ? clutch.biological_parents 
-        : props.pairing;
-    
-    // Then set the values
-    offspringForm.sire_id = biologicalParents.sire.id;
-    offspringForm.dam_id = biologicalParents.dam.id;
-    offspringForm.clutch_id = clutch.id;
-    offspringForm.hatch_date = clutch.hatched_date || '';
-    offspringForm.bloodline = biologicalParents.sire.bloodline || '';
-    offspringForm.status = 'stock'; // Ensure status is set to stock for new offspring
-    showAddOffspring.value = true;
-};
-
-const submitOffspring = () => {
-    offspringForm.transform((data) => ({
-        ...data,
-        for_sale: false,
-        hide_price: false,
-        pairing_id: props.pairing.id,
-    })).post(store().url, {
-        preserveScroll: true,
-        forceFormData: true,
-        onSuccess: () => {
-            showAddOffspring.value = false;
-            success('Offspring added successfully!');
-        },
-    });
-};
-
-const endSession = () => {
-    router.post(pairingsEndSession({ pairing: props.pairing.id }).url, {}, {
-        preserveScroll: true,
-        onSuccess: () => {
-            showEndSession.value = false;
-            success('Breeding session ended successfully!');
-        },
-    });
-};
-
-const formatDate = (date: string) => {
-    return new Date(date).toLocaleDateString('en-US', {
-        year: 'numeric',
-        month: 'short',
-        day: 'numeric',
-    });
-};
-
-const getClutchOffspring = (clutchId: number) => {
-    return props.pairing.offspring.filter(o => o.clutch_id === clutchId);
-};
-
-const getStatusVariant = (status: string): 'default' | 'secondary' | 'destructive' => {
-    switch (status) {
-        case 'successful':
-            return 'default';
-        case 'unsuccessful':
-            return 'destructive';
-        default:
-            return 'secondary';
-    }
-};
-
-const getDaysBetween = (startDate: string, endDate?: string) => {
-    const start = new Date(startDate);
-    const end = endDate ? new Date(endDate) : new Date();
-    const diffTime = Math.abs(end.getTime() - start.getTime());
-    return Math.ceil(diffTime / (1000 * 60 * 60 * 24));
-};
-
-const getClutchAgeInfo = (clutch: Clutch) => {
-    // Don't show age info if status is successful
-    if (clutch.status === 'successful') {
-        return null;
-    }
-
-    if (!clutch.eggs_laid_date) {
-        return null;
-    }
-
-    // If eggs haven't hatched yet, show egg age
-    if (!clutch.hatched_date) {
-        const days = getDaysBetween(clutch.eggs_laid_date);
-        let variant: 'default' | 'secondary' | 'destructive' = 'default';
-        let text = `${days} day${days !== 1 ? 's' : ''} in incubation`;
-        
-        if (days >= 22) {
-            variant = 'destructive';
-            text += ' (Overdue!)';
-        } else if (days >= 18) {
-            variant = 'secondary'; // Will style as orange
-            text += ' (Due soon)';
-        }
-        
-        return { text, variant, isOverdue: days >= 22, isDueSoon: days >= 18 && days < 22 };
-    }
-
-    // If hatched, show chick age
-    const days = getDaysBetween(clutch.hatched_date);
+const nowTag = computed(() => {
+    const nest = props.nest;
+    if (!nest || !current.value) return null;
+    if (nest.stage === 'sitting')
+        return {
+            text: nest.day === null ? 'SITTING' : `DAY ${nest.day}`,
+            tone:
+                nest.task === 'clear'
+                    ? 'bg-red-100 text-red-700 dark:bg-red-500/15 dark:text-red-300'
+                    : 'bg-amber-100 text-amber-900 dark:bg-amber-400/15 dark:text-amber-200',
+        };
     return {
-        text: `${days} day${days !== 1 ? 's' : ''} old`,
-        variant: 'default' as 'default' | 'secondary' | 'destructive',
-        isOverdue: false,
-        isDueSoon: false,
+        text:
+            nest.day === null
+                ? 'FEEDING'
+                : `${plural(nest.day, 'DAY').toUpperCase()} OLD`,
+        tone: 'bg-blue-100 text-blue-700 dark:bg-blue-500/15 dark:text-blue-300',
     };
+});
+
+const nowEdge = computed(() => {
+    switch (props.nest?.task) {
+        case 'hatch':
+            return 'border-amber-400 dark:border-amber-400/70';
+        case 'clear':
+            return 'border-red-300 dark:border-red-500/60';
+        case 'ring':
+            return 'border-blue-300 dark:border-blue-500/60';
+        case 'wean':
+            return 'border-green-300 dark:border-green-500/60';
+        default:
+            return 'border-border';
+    }
+});
+
+// What to tap now; the second step is offered too when it is a fair alternative
+const nowActions = computed(() => {
+    const clutch = current.value;
+    const nest = props.nest;
+    if (!clutch || !nest?.clutch) return [];
+    const state = nest.clutch;
+    const pair = props.pairing;
+    const actions: {
+        key: string;
+        label: string;
+        kind: 'primary' | 'danger' | 'outline';
+        href?: string;
+        run?: () => void;
+    }[] = [];
+    const hatch = {
+        key: `hatch-${clutch.id}`,
+        label: 'Hatched today',
+        run: () => hatchedToday(pair.id, state, props.today, name.value),
+    };
+
+    if (nest.stage === 'sitting') {
+        if (nest.task === 'clear') {
+            actions.push({
+                key: `clear-${clutch.id}`,
+                label: 'Mark eggs clear',
+                kind: 'danger',
+                run: () => markClear(pair.id, state, name.value),
+            });
+            actions.push({ ...hatch, kind: 'outline' });
+        } else {
+            actions.push({
+                ...hatch,
+                kind: nest.task === 'hatch' ? 'primary' : 'outline',
+            });
+        }
+    } else {
+        const ring = {
+            key: `ring-${clutch.id}`,
+            label: nest.ringed
+                ? 'Ring another youngster'
+                : 'Ring the youngsters',
+            href: ringHref(
+                { id: pair.id, sire_id: pair.sire.id, dam_id: pair.dam.id },
+                state,
+            ),
+        };
+        const wean = {
+            key: `wean-${clutch.id}`,
+            label: 'Weaned',
+            run: () => markWeaned(pair.id, state, name.value),
+        };
+        if (!nest.ringed) actions.push({ ...ring, kind: 'primary' });
+        actions.push({
+            ...wean,
+            kind: nest.ringed && nest.task === 'wean' ? 'primary' : 'outline',
+        });
+        if (nest.ringed) actions.push({ ...ring, kind: 'outline' });
+    }
+    return actions;
+});
+
+const ACTION_CLASS = {
+    primary: 'bg-primary text-primary-foreground hover:bg-primary/90',
+    danger: 'bg-destructive text-white hover:bg-destructive/90',
+    outline: 'border bg-card hover:bg-accent',
+};
+
+const layToday = () =>
+    eggsLaid(
+        `eggs-${props.pairing.id}`,
+        props.pairing.id,
+        props.today,
+        `${name.value}: eggs laid today`,
+        (page) => (page.props.nest as NestState | null)?.clutch?.id,
+    );
+
+// ---- Earlier clutches, newest first, and this pair's eggs raised by others ----
+
+const clutchTag = (clutch: Clutch) => {
+    switch (clutch.status) {
+        case 'successful':
+            return {
+                text: 'Weaned',
+                tone: 'bg-green-100 text-green-700 dark:bg-green-500/15 dark:text-green-300',
+            };
+        case 'unsuccessful':
+            return {
+                text: clutch.hatched_date ? 'Lost' : 'Clear eggs',
+                tone: 'bg-red-100 text-red-700 dark:bg-red-500/15 dark:text-red-300',
+            };
+        default:
+            return { text: 'Open', tone: 'bg-muted text-foreground' };
+    }
+};
+
+const clutchDates = (clutch: Clutch) =>
+    [
+        clutch.eggs_laid_date
+            ? `Laid ${formatDay(clutch.eggs_laid_date)}`
+            : 'Lay date not recorded',
+        clutch.hatched_date
+            ? `hatched ${formatDay(clutch.hatched_date)}`
+            : clutch.status === 'unsuccessful'
+              ? 'no hatch'
+              : null,
+        clutch.success_location
+            ? `youngsters to ${clutch.success_location.name}`
+            : null,
+    ]
+        .filter(Boolean)
+        .join(' · ');
+
+const earlier = computed(() =>
+    [...props.pairing.clutches]
+        .filter((clutch) => clutch.id !== current.value?.id)
+        .sort((a, b) => b.clutch_number - a.clutch_number),
+);
+
+const kidLabel = (bird: Bird) =>
+    [bird.ring_number || bird.name || 'Unnamed', SEX[bird.gender ?? '']]
+        .filter(Boolean)
+        .join(' ');
+
+// ---- Dialogs: add, edit and foster a clutch; end or delete the pair ----
+
+const SHEET =
+    'top-auto bottom-0 flex max-h-[92dvh] translate-y-0 flex-col gap-4 overflow-y-auto rounded-b-none p-4 sm:top-[10vh] sm:bottom-auto sm:max-h-[80vh] sm:rounded-lg';
+const FIELD =
+    'h-12 w-full rounded-xl border bg-background px-3 text-base font-normal outline-none focus-visible:ring-2 focus-visible:ring-ring';
+const TEXTAREA =
+    'w-full rounded-xl border bg-background px-3 py-2 text-base font-normal outline-none focus-visible:ring-2 focus-visible:ring-ring';
+
+const otherPairLabel = (pair: ActivePair) =>
+    pair.pair_name || `${pair.sire_name} × ${pair.dam_name}`;
+
+// Add a clutch on another day than today, or eggs from another pair
+const addOpen = ref(false);
+const addForm = useForm({
+    eggs_laid_date: props.today,
+    hatched_date: '',
+    notes: '',
+    is_fostered: false,
+    biological_pairing_id: '' as string | number,
+});
+
+const openAdd = () => {
+    addForm.reset();
+    addForm.clearErrors();
+    addForm.eggs_laid_date = props.today;
+    addOpen.value = true;
+};
+
+const submitAdd = () =>
+    addForm
+        .transform((data) => ({
+            ...data,
+            biological_pairing_id: data.is_fostered
+                ? data.biological_pairing_id || null
+                : null,
+        }))
+        .post(clutchStore(props.pairing.id).url, {
+            preserveScroll: true,
+            onSuccess: () => {
+                addOpen.value = false;
+                toast.success('Clutch added');
+            },
+        });
+
+// Edit any clutch
+const editing = ref<Clutch | null>(null);
+const editForm = useForm({
+    eggs_laid_date: '',
+    hatched_date: '',
+    status: 'pending' as NestClutch['status'],
+    notes: '',
+    is_fostered: false,
+    biological_pairing_id: '' as string | number,
+    success_location_id: '' as string | number,
+});
+
+const openEdit = (clutch: Clutch) => {
+    editForm.clearErrors();
+    editForm.eggs_laid_date = day(clutch.eggs_laid_date);
+    editForm.hatched_date = day(clutch.hatched_date);
+    editForm.status = clutch.status;
+    editForm.notes = clutch.notes ?? '';
+    editForm.is_fostered = clutch.is_fostered;
+    editForm.biological_pairing_id = clutch.biological_pairing_id ?? '';
+    editForm.success_location_id = clutch.success_location_id ?? '';
+    editing.value = clutch;
+};
+
+const editOpen = computed({
+    get: () => editing.value !== null,
+    set: (open) => {
+        if (!open) editing.value = null;
+    },
+});
+
+const submitEdit = () => {
+    if (!editing.value) return;
+    editForm
+        .transform((data) => ({
+            ...data,
+            hatched_date: data.hatched_date || null,
+            biological_pairing_id: data.is_fostered
+                ? data.biological_pairing_id || null
+                : null,
+            success_location_id: data.success_location_id || null,
+        }))
+        .patch(
+            clutchUpdate({
+                pairing: props.pairing.id,
+                clutch: editing.value.id,
+            }).url,
+            {
+                preserveScroll: true,
+                onSuccess: () => {
+                    editing.value = null;
+                    toast.success('Clutch saved');
+                },
+            },
+        );
+};
+
+// Move eggs to another pair to raise: a fostered clutch on that pair, with this pair as the parents
+const fostering = ref<Clutch | null>(null);
+const fosterForm = useForm({
+    target: '' as string | number,
+    eggs_laid_date: '',
+    notes: '',
+});
+
+const openFoster = (clutch: Clutch) => {
+    fosterForm.reset();
+    fosterForm.clearErrors();
+    fosterForm.eggs_laid_date = day(clutch.eggs_laid_date);
+    fostering.value = clutch;
+};
+
+const fosterOpen = computed({
+    get: () => fostering.value !== null,
+    set: (open) => {
+        if (!open) fostering.value = null;
+    },
+});
+
+const submitFoster = () => {
+    if (!fosterForm.target) return;
+    fosterForm
+        .transform((data) => ({
+            eggs_laid_date: data.eggs_laid_date || null,
+            notes: data.notes,
+            is_fostered: true,
+            biological_pairing_id: props.pairing.id,
+            return_to: 'back',
+        }))
+        .post(clutchStore(Number(fosterForm.target)).url, {
+            preserveScroll: true,
+            onSuccess: () => {
+                fostering.value = null;
+                toast.success('Eggs moved to the foster pair');
+            },
+        });
+};
+
+// End the pair, delete it, or delete a clutch: each asks first
+const confirming = ref<'end' | 'delete' | 'clutch' | null>(null);
+const confirmBusy = ref(false);
+const deletingClutch = ref<Clutch | null>(null);
+
+// From the edit sheet: it closes, and the question takes its place
+const askDeleteClutch = () => {
+    deletingClutch.value = editing.value;
+    editing.value = null;
+    confirming.value = 'clutch';
+};
+
+const CONFIRM = {
+    end: {
+        title: 'End this pairing?',
+        body: 'The cock and hen go back to stock. Their clutches and youngsters stay on record.',
+        action: 'End pairing',
+    },
+    delete: {
+        title: 'Delete this pair?',
+        body: 'The pair and its clutch records are removed. Youngsters entered as pigeons stay in your loft.',
+        action: 'Delete pair',
+    },
+    clutch: {
+        title: 'Delete this clutch?',
+        body: 'Only a clutch with no youngsters entered can be deleted.',
+        action: 'Delete clutch',
+    },
+};
+
+const confirmOpen = computed({
+    get: () => confirming.value !== null,
+    set: (open) => {
+        if (!open) confirming.value = null;
+    },
+});
+
+const runConfirm = () => {
+    const options = {
+        preserveScroll: true,
+        onStart: () => (confirmBusy.value = true),
+        onFinish: () => {
+            confirmBusy.value = false;
+            confirming.value = null;
+        },
+    };
+    if (confirming.value === 'end') {
+        router.post(pairingsEndSession(props.pairing.id).url, {}, options);
+    } else if (confirming.value === 'delete') {
+        router.delete(pairingsDestroy(props.pairing.id).url, options);
+    } else if (confirming.value === 'clutch' && deletingClutch.value) {
+        const clutch = deletingClutch.value;
+        deletingClutch.value = null;
+        router.delete(
+            clutchDestroy({ pairing: props.pairing.id, clutch: clutch.id }).url,
+            options,
+        );
+    }
 };
 </script>
 
 <template>
-    <Head :title="`Pairing: ${pairing.pair_name}`" />
+    <Head :title="name" />
 
     <AppLayout :breadcrumbs="breadcrumbs">
-        <div class="flex h-full flex-1 flex-col gap-4 p-4 sm:gap-6 sm:p-6">
-            <div class="max-w-5xl mx-auto w-full space-y-6">
-                <!-- Header -->
-                <div class="flex items-center justify-between">
-                    <div>
-                        <div class="flex items-center gap-3">
-                            <h1 class="text-3xl font-bold tracking-tight">{{ pairing.pair_name }}</h1>
-                            <Badge :variant="pairing.status === 'active' ? 'default' : 'secondary'">
-                                {{ pairing.status }}
-                            </Badge>
-                            <GoldenPairBadge
-                                v-if="goldenPair.golden"
-                                :winners="goldenPair.winner_count"
-                                :offspring="goldenPair.offspring"
-                            />
-                        </div>
-                        <p class="text-muted-foreground mt-1">
-                            {{ pairing.clutches.length }} clutch(es)
-                            <span v-if="pairing.foster_clutches && pairing.foster_clutches.length > 0" class="text-amber-600 dark:text-amber-400">
-                                • {{ pairing.foster_clutches.length }} fostered
-                            </span>
-                        </p>
+        <div
+            class="mx-auto flex w-full max-w-3xl flex-col gap-3.5 px-3 pt-3 pb-8 sm:px-4 md:px-6 md:pt-6"
+        >
+            <!-- Who -->
+            <header class="flex items-start justify-between gap-2 px-1.5">
+                <div class="flex min-w-0 flex-col gap-1">
+                    <div class="flex flex-wrap items-center gap-2">
+                        <h1 class="text-2xl leading-[30px] font-bold">
+                            {{ name }}
+                        </h1>
+                        <GoldenPairBadge
+                            v-if="goldenPair.golden"
+                            :winners="goldenPair.winner_count"
+                            :offspring="goldenPair.offspring"
+                        />
                     </div>
-                    <div class="flex gap-2">
-                        <Button asChild variant="outline">
-                            <Link :href="pairingsIndex().url">Back</Link>
-                        </Button>
-                        <Button asChild variant="outline">
-                            <Link :href="pairingsEdit({ pairing: pairing.id }).url">Edit</Link>
-                        </Button>
-                    </div>
+                    <span class="text-[13px] text-muted-foreground">{{
+                        subtitle
+                    }}</span>
                 </div>
-
-                <!-- Winners bred by this pair -->
-                <div
-                    v-if="goldenPair.winner_count > 0"
-                    class="flex flex-col gap-2 rounded-lg border border-gold/40 bg-gold/10 p-4 text-sm sm:flex-row sm:items-center sm:gap-4"
-                >
-                    <p class="font-medium sm:shrink-0">
-                        {{ goldenPair.winner_count }}
-                        {{ goldenPair.winner_count === 1 ? 'winner' : 'winners' }}
-                        from {{ goldenPair.offspring }}
-                        {{ goldenPair.offspring === 1 ? 'youngster' : 'youngsters' }}
-                    </p>
-                    <ul class="flex flex-wrap gap-x-4 gap-y-2">
-                        <li v-for="winner in goldenPair.winners" :key="winner.id" class="flex flex-wrap items-center gap-1.5">
-                            <Link :href="pigeonsShow({ pigeon: winner.id }).url" class="font-medium text-primary hover:underline">
-                                {{ winner.name || winner.ring_number || winner.personal_number }}
+                <DropdownMenu>
+                    <DropdownMenuTrigger
+                        class="flex size-11 flex-none items-center justify-center rounded-lg hover:bg-accent md:border md:bg-card"
+                        aria-label="Edit, end pairing or delete"
+                    >
+                        <Ellipsis class="size-5" aria-hidden="true" />
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end" class="w-56">
+                        <DropdownMenuItem as-child>
+                            <Link :href="pairingsEdit(pairing.id).url">
+                                <Pencil class="size-4" />
+                                Edit pair
                             </Link>
-                            <MeritBadge
-                                v-for="(merit, index) in winner.merits.slice(0, 3)"
-                                :key="`${merit.type}-${index}`"
-                                :merit="merit"
-                            />
-                        </li>
-                    </ul>
-                </div>
+                        </DropdownMenuItem>
+                        <DropdownMenuItem @select="openAdd">
+                            <Plus class="size-4" />
+                            Add a clutch…
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                            v-if="active"
+                            @select="confirming = 'end'"
+                        >
+                            <Flag class="size-4" />
+                            End pairing
+                        </DropdownMenuItem>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuItem
+                            class="text-destructive focus:text-destructive"
+                            @select="confirming = 'delete'"
+                        >
+                            <Trash2 class="size-4" />
+                            Delete pair
+                        </DropdownMenuItem>
+                    </DropdownMenuContent>
+                </DropdownMenu>
+            </header>
 
-                <!-- Pairing Details -->
-                <div class="grid gap-6 md:grid-cols-2">
-                    <!-- Sire Card -->
-                    <Card>
-                        <CardHeader>
-                            <CardTitle class="text-lg">Sire (Male)</CardTitle>
-                        </CardHeader>
-                        <CardContent class="space-y-2">
-                            <div>
-                                <Link
-                                    :href="pigeonsShow({ pigeon: pairing.sire.id }).url"
-                                    class="text-xl font-bold text-blue-600 hover:underline"
-                                >
-                                    {{ pairing.sire.name }}
-                                </Link>
-                            </div>
-                            <p class="text-sm text-muted-foreground">
-                                <span class="font-medium">Ring:</span> {{ pairing.sire.ring_number }}
-                            </p>
-                            <p v-if="pairing.sire.bloodline" class="text-sm text-muted-foreground">
-                                <span class="font-medium">Bloodline:</span> {{ pairing.sire.bloodline }}
-                            </p>
-                        </CardContent>
-                    </Card>
-
-                    <!-- Dam Card -->
-                    <Card>
-                        <CardHeader>
-                            <CardTitle class="text-lg">Dam (Female)</CardTitle>
-                        </CardHeader>
-                        <CardContent class="space-y-2">
-                            <div>
-                                <Link
-                                    :href="pigeonsShow({ pigeon: pairing.dam.id }).url"
-                                    class="text-xl font-bold text-blue-600 hover:underline"
-                                >
-                                    {{ pairing.dam.name }}
-                                </Link>
-                            </div>
-                            <p class="text-sm text-muted-foreground">
-                                <span class="font-medium">Ring:</span> {{ pairing.dam.ring_number }}
-                            </p>
-                            <p v-if="pairing.dam.bloodline" class="text-sm text-muted-foreground">
-                                <span class="font-medium">Bloodline:</span> {{ pairing.dam.bloodline }}
-                            </p>
-                        </CardContent>
-                    </Card>
-                </div>
-
-                <!-- Session Info -->
-                <Card>
-                    <CardHeader>
-                        <CardTitle>Session Information</CardTitle>
-                    </CardHeader>
-                    <CardContent class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                        <div>
-                            <p class="text-sm font-medium text-muted-foreground">Started</p>
-                            <p class="text-lg font-semibold">{{ formatDate(pairing.started_at) }}</p>
-                        </div>
-                        <div v-if="pairing.ended_at">
-                            <p class="text-sm font-medium text-muted-foreground">Ended</p>
-                            <p class="text-lg font-semibold">{{ formatDate(pairing.ended_at) }}</p>
-                        </div>
-                        <div>
-                            <p class="text-sm font-medium text-muted-foreground">Total Offspring</p>
-                            <p class="text-lg font-semibold">{{ pairing.offspring.length }}</p>
-                        </div>
-                    </CardContent>
-                    <CardFooter v-if="pairing.status === 'active'">
-                        <Dialog v-model:open="showEndSession">
-                            <DialogTrigger as-child>
-                                <Button variant="outline" class="w-full">End Breeding Session</Button>
-                            </DialogTrigger>
-                            <DialogContent>
-                                <DialogHeader>
-                                    <DialogTitle>End Breeding Session</DialogTitle>
-                                    <DialogDescription>
-                                        Are you sure you want to end this breeding session? Both pigeons will be set back to "Stock" status.
-                                    </DialogDescription>
-                                </DialogHeader>
-                                <DialogFooter>
-                                    <Button variant="outline" @click="showEndSession = false">Cancel</Button>
-                                    <Button @click="endSession">End Session</Button>
-                                </DialogFooter>
-                            </DialogContent>
-                        </Dialog>
-                    </CardFooter>
-                </Card>
-
-                <!-- Clutches Section -->
-                <Card>
-                    <CardHeader>
-                        <div class="flex items-center justify-between">
-                            <div>
-                                <CardTitle>Clutches</CardTitle>
-                                <CardDescription>Track each clutch separately with dates and offspring</CardDescription>
-                            </div>
-                            <Dialog v-model:open="showAddClutch">
-                                <DialogTrigger as-child>
-                                    <Button v-if="pairing.status === 'active'">Add Clutch</Button>
-                                </DialogTrigger>
-                                <DialogContent>
-                                    <DialogHeader>
-                                        <DialogTitle>Add New Clutch</DialogTitle>
-                                        <DialogDescription>
-                                            Record when eggs were laid and when they hatched
-                                        </DialogDescription>
-                                    </DialogHeader>
-                                    <form @submit.prevent="addClutch" class="space-y-4">
-                                        <div class="space-y-2">
-                                            <Label for="eggs_laid_date">Eggs Laid Date</Label>
-                                            <Input
-                                                id="eggs_laid_date"
-                                                v-model="clutchForm.eggs_laid_date"
-                                                type="date"
-                                            />
-                                            <p v-if="clutchForm.errors.eggs_laid_date" class="text-sm text-red-600">
-                                                {{ clutchForm.errors.eggs_laid_date }}
-                                            </p>
-                                        </div>
-                                        <div class="space-y-2">
-                                            <Label for="hatched_date">Hatched Date (Optional)</Label>
-                                            <Input
-                                                id="hatched_date"
-                                                v-model="clutchForm.hatched_date"
-                                                type="date"
-                                            />
-                                            <p v-if="clutchForm.errors.hatched_date" class="text-sm text-red-600">
-                                                {{ clutchForm.errors.hatched_date }}
-                                            </p>
-                                        </div>
-                                        <div class="space-y-2">
-                                            <Label for="notes">Notes (Optional)</Label>
-                                            <Textarea
-                                                id="notes"
-                                                v-model="clutchForm.notes"
-                                                placeholder="Any additional notes about this clutch..."
-                                                rows="3"
-                                            />
-                                        </div>
-                                        
-                                        <!-- Foster Tracking -->
-                                        <div class="space-y-3 pt-4 border-t">
-                                            <div class="flex items-center space-x-2">
-                                                <Checkbox
-                                                    id="is_fostered"
-                                                    v-model="clutchForm.is_fostered"
-                                                />
-                                                <Label for="is_fostered" class="cursor-pointer">
-                                                    This is a foster egg (from another pair)
-                                                </Label>
-                                            </div>
-                                            
-                                            <div v-if="clutchForm.is_fostered" class="space-y-2 pl-6">
-                                                <Label for="biological_pairing">Biological Parents *</Label>
-                                                <Select v-model="clutchForm.biological_pairing_id">
-                                                    <SelectTrigger>
-                                                        <SelectValue placeholder="Select the biological parents..." />
-                                                    </SelectTrigger>
-                                                    <SelectContent>
-                                                        <SelectGroup>
-                                                            <SelectItem
-                                                                v-for="p in activePairings"
-                                                                :key="p.id"
-                                                                :value="p.id.toString()"
-                                                            >
-                                                                {{ p.pair_name || `${p.sire_name} × ${p.dam_name}` }}
-                                                            </SelectItem>
-                                                        </SelectGroup>
-                                                    </SelectContent>
-                                                </Select>
-                                                <p v-if="activePairings.length === 0" class="text-xs text-amber-600">
-                                                    No other active pairings available. You need at least one other active pairing to foster eggs.
-                                                </p>
-                                                <p v-else class="text-xs text-muted-foreground">
-                                                    Select which pair laid these eggs that you're fostering
-                                                </p>
-                                            </div>
-                                        </div>
-                                        
-                                        <DialogFooter>
-                                            <Button type="button" variant="outline" @click="showAddClutch = false">
-                                                Cancel
-                                            </Button>
-                                            <Button type="submit" :disabled="clutchForm.processing">
-                                                Add Clutch
-                                            </Button>
-                                        </DialogFooter>
-                                    </form>
-                                </DialogContent>
-                            </Dialog>
-                        </div>
-                    </CardHeader>
-                    <CardContent>
-                        <div v-if="pairing.clutches.length > 0" class="space-y-4">
-                            <div
-                                v-for="clutch in pairing.clutches"
-                                :key="clutch.id"
-                                class="border rounded-lg p-4 space-y-3"
-                            >
-                                <!-- Clutch Header -->
-                                <div class="flex items-start justify-between">
-                                    <div class="flex-1">
-                                        <div class="flex items-center gap-2 flex-wrap">
-                                            <h3 class="font-semibold text-lg">Clutch #{{ clutch.clutch_number }}</h3>
-                                            <Badge :variant="getStatusVariant(clutch.status)">
-                                                {{ clutch.status }}
-                                            </Badge>
-                                            <Badge v-if="clutch.is_fostered" variant="outline" class="border-amber-500 text-amber-600 dark:text-amber-400">
-                                                Fostered
-                                            </Badge>
-                                            <Badge
-                                                v-if="getClutchAgeInfo(clutch)"
-                                                :class="{
-                                                    'bg-orange-500 text-white hover:bg-orange-600': getClutchAgeInfo(clutch)?.isDueSoon,
-                                                    'bg-red-500 text-white hover:bg-red-600': getClutchAgeInfo(clutch)?.isOverdue,
-                                                }"
-                                                :variant="getClutchAgeInfo(clutch)?.isOverdue || getClutchAgeInfo(clutch)?.isDueSoon ? 'default' : 'outline'"
-                                            >
-                                                {{ getClutchAgeInfo(clutch)?.text }}
-                                            </Badge>
-                                        </div>
-                                        <div class="text-sm text-muted-foreground mt-1 space-y-1">
-                                            <p v-if="clutch.eggs_laid_date">
-                                                <span class="font-medium">Eggs Laid:</span> {{ formatDate(clutch.eggs_laid_date) }}
-                                            </p>
-                                            <p v-if="clutch.hatched_date">
-                                                <span class="font-medium">Hatched:</span> {{ formatDate(clutch.hatched_date) }}
-                                            </p>
-                                            <div v-if="clutch.is_fostered && clutch.biological_parents" class="flex items-start gap-1.5 text-amber-700 dark:text-amber-400">
-                                                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="mt-0.5 flex-shrink-0"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
-                                                <div>
-                                                    <span class="font-medium">Foster Egg</span> - Biological parents: 
-                                                    <span class="font-semibold">
-                                                        {{ clutch.biological_parents.pair_name || 
-                                                           `${clutch.biological_parents.sire.name || clutch.biological_parents.sire.ring_number} × 
-                                                            ${clutch.biological_parents.dam.name || clutch.biological_parents.dam.ring_number}` }}
-                                                    </span>
-                                                </div>
-                                            </div>
-                                            <p v-if="clutch.notes" class="text-xs italic">{{ clutch.notes }}</p>
-                                            <p v-if="(clutch as any).success_location" class="text-xs flex items-center gap-1">
-                                                <span class="font-medium">Offspring Location:</span>
-                                                <span class="text-primary font-semibold">{{ (clutch as any).success_location.name }}</span>
-                                            </p>
-                                        </div>
-                                    </div>
-                                </div>
-
-                                <!-- Offspring for this clutch -->
-                                <div class="pl-4 border-l-2 space-y-2">
-                                    <div class="flex items-center justify-between">
-                                        <p class="text-sm font-medium text-muted-foreground">
-                                            Offspring ({{ getClutchOffspring(clutch.id).length }})
-                                        </p>
-                                        <Button
-                                            size="sm"
-                                            variant="default"
-                                            @click="addOffspringToClutch(clutch)"
-                                            class="gap-1.5"
-                                        >
-                                            <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="M12 5v14"/></svg>
-                                            Add Offspring
-                                        </Button>
-                                    </div>
-                                    <div v-if="getClutchOffspring(clutch.id).length > 0" class="space-y-2">
-                                        <div
-                                            v-for="offspring in getClutchOffspring(clutch.id)"
-                                            :key="offspring.id"
-                                            class="flex items-center justify-between p-2 rounded bg-muted/50"
-                                        >
-                                            <div>
-                                                <Link
-                                                    :href="pigeonsShow({ pigeon: offspring.id }).url"
-                                                    class="text-sm font-medium text-blue-600 hover:underline"
-                                                >
-                                                    {{ offspring.name }}
-                                                </Link>
-                                                <p class="text-xs text-muted-foreground">{{ offspring.ring_number }}</p>
-                                            </div>
-                                            <Button asChild variant="ghost" size="sm">
-                                                <Link :href="pigeonsShow({ pigeon: offspring.id }).url">View</Link>
-                                            </Button>
-                                        </div>
-                                    </div>
-                                    <p v-else class="text-sm text-muted-foreground italic">
-                                        No offspring recorded for this clutch yet
-                                    </p>
-                                </div>
-
-                                <!-- Card action buttons -->
-                                <div class="flex flex-wrap items-center gap-2 pt-3 border-t">
-                                    <Button
-                                        v-if="!clutch.hatched_date"
-                                        size="sm"
-                                        @click="quickHatchClutch(clutch)"
-                                    >
-                                        Hatch Today
-                                    </Button>
-                                    <Button
-                                        size="sm"
-                                        variant="outline"
-                                        @click="openFosterTo(clutch)"
-                                    >
-                                        Foster To
-                                    </Button>
-                                    <div class="flex-1" />
-                                    <Button
-                                        size="sm"
-                                        variant="outline"
-                                        @click="openEditClutch(clutch)"
-                                    >
-                                        Edit
-                                    </Button>
-                                    <Button
-                                        size="sm"
-                                        variant="outline"
-                                        @click="openDeleteClutch(clutch)"
-                                    >
-                                        Delete
-                                    </Button>
-                                </div>
-                            </div>
-                        </div>
-                        <div v-else class="text-center py-8 text-muted-foreground">
-                            <p class="mb-4">No clutches recorded yet.</p>
-                            <Button v-if="pairing.status === 'active'" @click="showAddClutch = true" variant="outline">
-                                Add First Clutch
-                            </Button>
-                        </div>
-                    </CardContent>
-                </Card>
-
-                <!-- Foster Clutches Section (eggs from this pair raised by others) -->
-                <Card v-if="pairing.foster_clutches && pairing.foster_clutches.length > 0">
-                    <CardHeader>
-                        <CardTitle>Foster Clutches</CardTitle>
-                        <CardDescription>Eggs from this pair that were fostered by other pairs</CardDescription>
-                    </CardHeader>
-                    <CardContent>
-                        <div class="space-y-4">
-                            <div
-                                v-for="clutch in pairing.foster_clutches"
-                                :key="clutch.id"
-                                class="border border-amber-200 dark:border-amber-800 rounded-lg p-4 space-y-3 bg-amber-50 dark:bg-amber-950/20"
-                            >
-                                <!-- Clutch Header -->
-                                <div class="flex items-start justify-between">
-                                    <div class="flex-1">
-                                        <div class="flex items-center gap-2 flex-wrap">
-                                            <h3 class="font-semibold text-lg">Clutch #{{ clutch.clutch_number }}</h3>
-                                            <Badge :variant="getStatusVariant(clutch.status)">
-                                                {{ clutch.status }}
-                                            </Badge>
-                                            <Badge variant="outline" class="bg-amber-100 dark:bg-amber-900/40 border-amber-300 dark:border-amber-700">
-                                                Fostered
-                                            </Badge>
-                                        </div>
-                                        <div class="text-sm text-muted-foreground mt-1 space-y-1">
-                                            <p v-if="clutch.pairing" class="flex items-center gap-1.5 text-amber-700 dark:text-amber-400">
-                                                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="flex-shrink-0"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
-                                                <span>
-                                                    <span class="font-medium">Raised by:</span> 
-                                                    {{ clutch.pairing.pair_name || 
-                                                       `${clutch.pairing.sire.name || clutch.pairing.sire.ring_number} × 
-                                                        ${clutch.pairing.dam.name || clutch.pairing.dam.ring_number}` }}
-                                                </span>
-                                            </p>
-                                            <p v-if="clutch.eggs_laid_date">
-                                                <span class="font-medium">Eggs Laid:</span> {{ formatDate(clutch.eggs_laid_date) }}
-                                            </p>
-                                            <p v-if="clutch.hatched_date">
-                                                <span class="font-medium">Hatched:</span> {{ formatDate(clutch.hatched_date) }}
-                                            </p>
-                                            <p v-if="clutch.notes" class="text-xs italic">{{ clutch.notes }}</p>
-                                        </div>
-                                    </div>
-                                </div>
-
-                                <!-- Offspring for this clutch -->
-                                <div class="pl-4 border-l-2 border-amber-300 dark:border-amber-700 space-y-2">
-                                    <p class="text-sm font-medium text-muted-foreground">
-                                        Offspring ({{ getClutchOffspring(clutch.id).length }})
-                                    </p>
-                                    <div v-if="getClutchOffspring(clutch.id).length > 0" class="space-y-2">
-                                        <div
-                                            v-for="offspring in getClutchOffspring(clutch.id)"
-                                            :key="offspring.id"
-                                            class="flex items-center justify-between p-2 rounded bg-white dark:bg-amber-900/20"
-                                        >
-                                            <div>
-                                                <Link
-                                                    :href="pigeonsShow({ pigeon: offspring.id }).url"
-                                                    class="text-sm font-medium text-blue-600 hover:underline"
-                                                >
-                                                    {{ offspring.name }}
-                                                </Link>
-                                                <p class="text-xs text-muted-foreground">{{ offspring.ring_number }}</p>
-                                            </div>
-                                            <Button asChild variant="ghost" size="sm">
-                                                <Link :href="pigeonsShow({ pigeon: offspring.id }).url">View</Link>
-                                            </Button>
-                                        </div>
-                                    </div>
-                                    <p v-else class="text-sm text-muted-foreground italic">
-                                        No offspring recorded for this clutch yet
-                                    </p>
-                                </div>
-                            </div>
-                        </div>
-                    </CardContent>
-                </Card>
-
-                <!-- Edit Clutch Dialog -->
-                <Dialog v-model:open="showEditClutch">
-                    <DialogContent>
-                        <DialogHeader>
-                            <DialogTitle>Edit Clutch #{{ selectedClutch?.clutch_number }}</DialogTitle>
-                            <DialogDescription>
-                                Update clutch dates, status, and notes
-                            </DialogDescription>
-                        </DialogHeader>
-                        <form @submit.prevent="updateClutch" class="space-y-4">
-                            <div class="space-y-2">
-                                <Label for="edit_eggs_laid_date">Eggs Laid Date</Label>
-                                <Input
-                                    id="edit_eggs_laid_date"
-                                    v-model="editClutchForm.eggs_laid_date"
-                                    type="date"
-                                />
-                                <p v-if="editClutchForm.errors.eggs_laid_date" class="text-sm text-red-600">
-                                    {{ editClutchForm.errors.eggs_laid_date }}
-                                </p>
-                            </div>
-                            <div class="space-y-2">
-                                <Label for="edit_hatched_date">Hatched Date</Label>
-                                <Input
-                                    id="edit_hatched_date"
-                                    v-model="editClutchForm.hatched_date"
-                                    type="date"
-                                />
-                                <p v-if="editClutchForm.errors.hatched_date" class="text-sm text-red-600">
-                                    {{ editClutchForm.errors.hatched_date }}
-                                </p>
-                            </div>
-                            <div class="space-y-2">
-                                <Label for="edit_status">Status</Label>
-                                <Select v-model="editClutchForm.status">
-                                    <SelectTrigger>
-                                        <SelectValue />
-                                    </SelectTrigger>
-                                    <SelectContent>
-                                        <SelectGroup>
-                                            <SelectItem value="pending">Pending</SelectItem>
-                                            <SelectItem value="successful">Successful</SelectItem>
-                                            <SelectItem value="unsuccessful">Unsuccessful</SelectItem>
-                                        </SelectGroup>
-                                    </SelectContent>
-                                </Select>
-                                <p v-if="editClutchForm.errors.status" class="text-sm text-red-600">
-                                    {{ editClutchForm.errors.status }}
-                                </p>
-                            </div>
-                            <div class="space-y-2">
-                                <Label for="edit_notes">Notes</Label>
-                                <Textarea
-                                    id="edit_notes"
-                                    v-model="editClutchForm.notes"
-                                    placeholder="Any additional notes..."
-                                    rows="3"
-                                />
-                            </div>
-                            
-                            <!-- Foster Tracking -->
-                            <div class="space-y-3 pt-4 border-t">
-                                <div class="flex items-center space-x-2">
-                                    <Checkbox
-                                        id="edit_is_fostered"
-                                        v-model:checked="editClutchForm.is_fostered"
-                                    />
-                                    <Label for="edit_is_fostered" class="cursor-pointer">
-                                        This is a foster egg (from another pair)
-                                    </Label>
-                                </div>
-                                
-                                <div v-if="editClutchForm.is_fostered" class="space-y-2 pl-6">
-                                    <Label for="edit_biological_pairing">Biological Parents *</Label>
-                                    <Select v-model="editClutchForm.biological_pairing_id">
-                                        <SelectTrigger>
-                                            <SelectValue placeholder="Select the biological parents..." />
-                                        </SelectTrigger>
-                                        <SelectContent>
-                                            <SelectGroup>
-                                                <SelectItem
-                                                    v-for="p in activePairings"
-                                                    :key="p.id"
-                                                    :value="p.id.toString()"
-                                                >
-                                                    {{ p.pair_name || `${p.sire_name} × ${p.dam_name}` }}
-                                                </SelectItem>
-                                            </SelectGroup>
-                                        </SelectContent>
-                                    </Select>
-                                    <p v-if="activePairings.length === 0" class="text-xs text-amber-600">
-                                        No other active pairings available. You need at least one other active pairing to foster eggs.
-                                    </p>
-                                    <p v-else class="text-xs text-muted-foreground">
-                                        Select which pair laid these eggs that you're fostering
-                                    </p>
-                                </div>
-                            </div>
-                            
-                            <!-- Success Location -->
-                            <div class="space-y-2">
-                                <Label for="edit_success_location">
-                                    Success Location
-                                    <span v-if="editClutchForm.status === 'successful'" class="text-muted-foreground text-xs ml-1">(existing offspring will be moved here)</span>
-                                </Label>
-                                <select
-                                    id="edit_success_location"
-                                    v-model="editClutchForm.success_location_id"
-                                    class="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
-                                >
-                                    <option value="">— No location —</option>
-                                    <option v-for="loc in locations" :key="loc.id" :value="String(loc.id)">
-                                        {{ loc.name }}{{ loc.type === 'olr' ? ' (OLR)' : '' }}
-                                    </option>
-                                </select>
-                                <p v-if="editClutchForm.errors.success_location_id" class="text-sm text-red-600">
-                                    {{ editClutchForm.errors.success_location_id }}
-                                </p>
-                            </div>
-
-                            <DialogFooter>
-                                <Button type="button" variant="outline" @click="showEditClutch = false">
-                                    Cancel
-                                </Button>
-                                <Button type="submit" :disabled="editClutchForm.processing">
-                                    Update Clutch
-                                </Button>
-                            </DialogFooter>
-                        </form>
-                    </DialogContent>
-                </Dialog>
-
-                <!-- Foster To Dialog -->
-                <Dialog v-model:open="showFosterTo">
-                    <DialogContent>
-                        <DialogHeader>
-                            <DialogTitle>Foster Clutch #{{ selectedClutch?.clutch_number }} to Another Pair</DialogTitle>
-                            <DialogDescription>
-                                Select which pair will raise these eggs. A new fostered clutch will be created on that pair's record with this pair as the biological parents.
-                            </DialogDescription>
-                        </DialogHeader>
-                        <form @submit.prevent="submitFosterTo" class="space-y-4">
-                            <div class="space-y-2">
-                                <Label>Foster to Pair *</Label>
-                                <Select v-model="fosterToTargetPairingId">
-                                    <SelectTrigger>
-                                        <SelectValue placeholder="Select the foster pair..." />
-                                    </SelectTrigger>
-                                    <SelectContent>
-                                        <SelectGroup>
-                                            <SelectItem
-                                                v-for="p in activePairings"
-                                                :key="p.id"
-                                                :value="p.id.toString()"
-                                            >
-                                                {{ p.pair_name || `${p.sire_name} × ${p.dam_name}` }}
-                                            </SelectItem>
-                                        </SelectGroup>
-                                    </SelectContent>
-                                </Select>
-                                <p v-if="activePairings.length === 0" class="text-xs text-amber-600">
-                                    No other active pairings available to foster to.
-                                </p>
-                            </div>
-                            <div class="space-y-2">
-                                <Label for="foster_eggs_laid_date">Eggs Laid Date</Label>
-                                <Input
-                                    id="foster_eggs_laid_date"
-                                    v-model="fosterToForm.eggs_laid_date"
-                                    type="date"
-                                />
-                            </div>
-                            <div class="space-y-2">
-                                <Label for="foster_notes">Notes (Optional)</Label>
-                                <Textarea
-                                    id="foster_notes"
-                                    v-model="fosterToForm.notes"
-                                    placeholder="Any notes about this fostering..."
-                                    rows="2"
-                                />
-                            </div>
-                            <div class="rounded-lg bg-muted p-3 text-sm space-y-1">
-                                <p class="font-medium">Biological parents (auto-set):</p>
-                                <p class="text-muted-foreground">{{ pairing.pair_name }}</p>
-                            </div>
-                            <DialogFooter>
-                                <Button type="button" variant="outline" @click="showFosterTo = false">
-                                    Cancel
-                                </Button>
-                                <Button type="submit" :disabled="fosterToForm.processing || !fosterToTargetPairingId">
-                                    Foster Clutch
-                                </Button>
-                            </DialogFooter>
-                        </form>
-                    </DialogContent>
-                </Dialog>
-
-                <!-- Delete Clutch Dialog -->
-                <Dialog v-model:open="showDeleteClutch">
-                    <DialogContent>
-                        <DialogHeader>
-                            <DialogTitle>Delete Clutch #{{ selectedClutch?.clutch_number }}</DialogTitle>
-                            <DialogDescription>
-                                Are you sure you want to delete this clutch? This action cannot be undone.
-                                <span v-if="selectedClutch && getClutchOffspring(selectedClutch.id).length > 0" class="block mt-2 text-red-600 font-medium">
-                                    Warning: This clutch has {{ getClutchOffspring(selectedClutch.id).length }} offspring. They will no longer be linked to this clutch.
-                                </span>
-                            </DialogDescription>
-                        </DialogHeader>
-                        <DialogFooter>
-                            <Button variant="outline" @click="showDeleteClutch = false">Cancel</Button>
-                            <Button variant="destructive" @click="deleteClutch">Delete</Button>
-                        </DialogFooter>
-                    </DialogContent>
-                </Dialog>
-
-                <!-- Add Offspring Dialog -->
-                <Dialog v-model:open="showAddOffspring">
-                    <DialogContent v-if="showAddOffspring && selectedClutch" class="max-w-md">
-                        <DialogHeader>
-                            <DialogTitle>Add Offspring to Clutch #{{ selectedClutch.clutch_number }}</DialogTitle>
-                            <DialogDescription>
-                                <template v-if="selectedClutch.is_fostered && selectedClutch.biological_parents">
-                                    <span class="text-amber-600 dark:text-amber-400 font-medium">Foster Clutch:</span> 
-                                    Biological parents are {{ selectedClutch.biological_parents.sire.name || selectedClutch.biological_parents.sire.ring_number }} × 
-                                    {{ selectedClutch.biological_parents.dam.name || selectedClutch.biological_parents.dam.ring_number }}
-                                </template>
-                                <template v-else>
-                                    Enter basic information for the new pigeon. Parents will be linked automatically.
-                                </template>
-                            </DialogDescription>
-                        </DialogHeader>
-                        <form @submit.prevent="submitOffspring" class="space-y-4">
-                            <div class="space-y-2">
-                                <Label for="offspring_ring_number">Ring Number *</Label>
-                                <Input
-                                    id="offspring_ring_number"
-                                    v-model="offspringForm.ring_number"
-                                    required
-                                    autofocus
-                                    autocomplete="off"
-                                    placeholder="e.g. PH 2024-12345"
-                                    list="ring-suggestions-list"
-                                    @input="offspringForm.ring_number = ($event.target as HTMLInputElement).value.toUpperCase()"
-                                />
-                                <datalist id="ring-suggestions-list">
-                                    <option v-for="s in ringSuggestions" :key="s" :value="s" />
-                                </datalist>
-                                <p v-if="offspringForm.errors.ring_number" class="text-sm text-red-600">
-                                    {{ offspringForm.errors.ring_number }}
-                                </p>
-                            </div>
-                            <div class="space-y-2">
-                                <Label for="offspring_personal_number">Personal Ring Number</Label>
-                                <Input
-                                    id="offspring_personal_number"
-                                    v-model="offspringForm.personal_number"
-                                    autocomplete="off"
-                                    placeholder="Loft reference"
-                                />
-                                <p v-if="offspringForm.errors.personal_number" class="text-sm text-red-600">
-                                    {{ offspringForm.errors.personal_number }}
-                                </p>
-                            </div>
-                            <div class="space-y-2">
-                                <Label for="offspring_gender">Gender</Label>
-                                <Select v-model="offspringForm.gender">
-                                    <SelectTrigger>
-                                        <SelectValue placeholder="Select gender (optional)" />
-                                    </SelectTrigger>
-                                    <SelectContent>
-                                        <SelectGroup>
-                                            <SelectItem value="male">Male (Cock)</SelectItem>
-                                            <SelectItem value="female">Female (Hen)</SelectItem>
-                                        </SelectGroup>
-                                    </SelectContent>
-                                </Select>
-                                <p v-if="offspringForm.errors.gender" class="text-sm text-red-600">
-                                    {{ offspringForm.errors.gender }}
-                                </p>
-                            </div>
-                            <div class="space-y-2">
-                                <Label for="offspring_color">Color</Label>
-                                <Input
-                                    id="offspring_color"
-                                    v-model="offspringForm.color"
-                                    autocomplete="off"
-                                    placeholder="e.g. Blue Bar, Red Checker"
-                                />
-                                <p v-if="offspringForm.errors.color" class="text-sm text-red-600">
-                                    {{ offspringForm.errors.color }}
-                                </p>
-                            </div>
-                            <div class="rounded-lg bg-muted p-3 text-sm">
-                                <p class="font-medium mb-1">Auto-filled:</p>
-                                <template v-if="selectedClutch.is_fostered && selectedClutch.biological_parents">
-                                    <p class="text-muted-foreground">Sire: {{ selectedClutch.biological_parents.sire.ring_number }}</p>
-                                    <p class="text-muted-foreground">Dam: {{ selectedClutch.biological_parents.dam.ring_number }}</p>
-                                </template>
-                                <template v-else>
-                                    <p class="text-muted-foreground">Sire: {{ pairing.sire.ring_number }}</p>
-                                    <p class="text-muted-foreground">Dam: {{ pairing.dam.ring_number }}</p>
-                                </template>
-                                <p class="text-muted-foreground" v-if="selectedClutch && selectedClutch.hatched_date">Hatch Date: {{ formatDate(selectedClutch.hatched_date) }}</p>
-                            </div>
-                            <DialogFooter>
-                                <Button type="button" variant="outline" @click="showAddOffspring = false">
-                                    Cancel
-                                </Button>
-                                <Button type="submit" :disabled="offspringForm.processing">
-                                    Add Offspring
-                                </Button>
-                            </DialogFooter>
-                        </form>
-                    </DialogContent>
-                </Dialog>
-
-                <!-- Info Box -->
-                <Card class="bg-blue-50 border-blue-200">
-                    <CardContent class="pt-6">
-                        <p class="text-sm text-blue-900">
-                            <span class="font-medium">Breeding Workflow:</span> Add a new clutch when eggs are laid. 
-                            Update it when they hatch. Add offspring to the specific clutch. Mark the clutch as 
-                            successful or unsuccessful. Repeat for each new clutch.
-                        </p>
-                    </CardContent>
-                </Card>
+            <!-- Cock and hen -->
+            <div class="grid grid-cols-2 gap-2">
+                <Link
+                    v-for="parent in parents"
+                    :key="parent.role"
+                    :href="pigeonsShow(parent.bird.id).url"
+                    class="flex min-w-0 flex-col gap-0.5 rounded-2xl border bg-card px-3 py-2.5 hover:bg-accent/60"
+                >
+                    <span
+                        class="text-[11px] font-bold tracking-[0.06em] text-muted-foreground"
+                        >{{ parent.role }}</span
+                    >
+                    <b class="truncate text-[15px]">{{ parent.title }}</b>
+                    <span v-if="parent.name" class="truncate text-[13px]">{{
+                        parent.name
+                    }}</span>
+                    <span
+                        v-if="parent.line"
+                        class="truncate text-xs text-muted-foreground"
+                        >{{ parent.line }}</span
+                    >
+                </Link>
             </div>
+
+            <!-- At a glance -->
+            <div
+                class="grid grid-cols-4 rounded-2xl bg-navy px-1.5 py-3 text-white"
+            >
+                <span
+                    v-for="stat in stats"
+                    :key="stat.label"
+                    class="flex flex-col items-center text-center"
+                >
+                    <b class="text-xl" :class="{ 'text-gold': stat.gold }">{{
+                        stat.value
+                    }}</b>
+                    <span class="text-[11px] leading-tight text-white/70">{{
+                        stat.label
+                    }}</span>
+                </span>
+            </div>
+
+            <!-- Winners bred by this pair -->
+            <div
+                v-if="goldenPair.winners.length"
+                class="flex flex-col gap-2 rounded-2xl border border-gold/40 bg-gold/10 px-3.5 py-3"
+            >
+                <span class="text-[13px] font-bold"
+                    >Winners bred by this pair</span
+                >
+                <ul class="flex flex-col gap-1.5">
+                    <li
+                        v-for="winner in goldenPair.winners"
+                        :key="winner.id"
+                        class="flex flex-wrap items-center gap-1.5"
+                    >
+                        <Link
+                            :href="pigeonsShow(winner.id).url"
+                            class="text-sm font-semibold hover:underline"
+                        >
+                            {{
+                                winner.ring_number ||
+                                winner.name ||
+                                winner.personal_number
+                            }}
+                        </Link>
+                        <MeritBadge
+                            v-for="(merit, index) in winner.merits.slice(0, 3)"
+                            :key="`${merit.type}-${index}`"
+                            :merit="merit"
+                        />
+                    </li>
+                </ul>
+            </div>
+
+            <!-- The nest now -->
+            <section
+                v-if="current && nest"
+                aria-labelledby="now"
+                class="flex flex-col gap-3 rounded-2xl border-2 bg-card p-3.5"
+                :class="nowEdge"
+            >
+                <div class="flex items-baseline justify-between gap-2">
+                    <h2 id="now" class="text-[17px] font-bold">
+                        Clutch {{ current.clutch_number }} · now
+                    </h2>
+                    <span
+                        v-if="nowTag"
+                        class="rounded-md px-2 py-0.5 text-xs font-bold"
+                        :class="nowTag.tone"
+                        >{{ nowTag.text }}</span
+                    >
+                </div>
+                <p
+                    v-if="current.is_fostered"
+                    class="-mt-1.5 text-[13px] text-amber-800 dark:text-amber-300"
+                >
+                    Eggs of {{ pairName(current.biological_parents) }}, raised
+                    here. Their youngsters get those parents.
+                </p>
+
+                <ol class="flex flex-col">
+                    <li
+                        v-for="(step, index) in timeline"
+                        :key="step.label"
+                        class="flex min-h-[46px] gap-3"
+                    >
+                        <span class="flex w-[22px] flex-col items-center">
+                            <span
+                                class="flex size-[22px] flex-none items-center justify-center rounded-full text-xs font-bold"
+                                :class="{
+                                    'bg-foreground text-background':
+                                        step.state === 'done',
+                                    'border-[3px] border-blue-600 bg-card dark:border-blue-400':
+                                        step.state === 'current',
+                                    'border-[3px] border-red-600 bg-card dark:border-red-400':
+                                        step.state === 'late',
+                                    'border-2 border-muted-foreground/40 bg-card':
+                                        step.state === 'next',
+                                }"
+                            >
+                                <Check
+                                    v-if="step.state === 'done'"
+                                    class="size-3.5"
+                                    stroke-width="3"
+                                    aria-hidden="true"
+                                />
+                            </span>
+                            <span
+                                v-if="index < timeline.length - 1"
+                                class="w-0.5 flex-1"
+                                :class="
+                                    step.state === 'done'
+                                        ? 'bg-foreground'
+                                        : 'bg-border'
+                                "
+                            />
+                        </span>
+                        <span class="flex flex-col pb-2.5">
+                            <span
+                                class="text-sm"
+                                :class="
+                                    step.state === 'next'
+                                        ? 'font-medium text-muted-foreground'
+                                        : step.state === 'done'
+                                          ? 'font-semibold'
+                                          : 'font-bold'
+                                "
+                                >{{ step.label }}</span
+                            >
+                            <span class="text-xs text-muted-foreground">{{
+                                step.when
+                            }}</span>
+                        </span>
+                    </li>
+                </ol>
+
+                <div
+                    v-if="nest.stage === 'feeding'"
+                    class="flex flex-col gap-1.5"
+                >
+                    <span class="text-[13px] font-bold"
+                        >Youngsters in the nest</span
+                    >
+                    <div class="grid grid-cols-2 gap-1.5">
+                        <Link
+                            v-for="bird in youngstersOf(current.id)"
+                            :key="bird.id"
+                            :href="pigeonsShow(bird.id).url"
+                            class="flex h-11 items-center justify-center rounded-[10px] border bg-muted/50 px-2 text-[13px] font-semibold hover:bg-accent"
+                            >{{ kidLabel(bird) }}</Link
+                        >
+                        <template v-if="!nest.ringed">
+                            <span
+                                v-for="n in 2"
+                                :key="n"
+                                class="flex h-11 items-center justify-center rounded-[10px] border border-dashed border-muted-foreground/60 text-[13px] text-muted-foreground"
+                                >Youngster {{ n }} · no ring</span
+                            >
+                        </template>
+                    </div>
+                </div>
+
+                <div class="flex flex-col gap-2">
+                    <template v-for="action in nowActions" :key="action.key">
+                        <Link
+                            v-if="action.href"
+                            :href="action.href"
+                            class="flex h-[50px] items-center justify-center rounded-xl text-[15px] font-bold"
+                            :class="ACTION_CLASS[action.kind]"
+                            >{{ action.label }}</Link
+                        >
+                        <button
+                            v-else
+                            type="button"
+                            class="flex h-[50px] items-center justify-center gap-2 rounded-xl text-[15px] font-bold disabled:opacity-60"
+                            :class="ACTION_CLASS[action.kind]"
+                            :disabled="busy !== null"
+                            @click="action.run?.()"
+                        >
+                            <LoaderCircle
+                                v-if="busy === action.key"
+                                class="size-4 animate-spin"
+                                aria-hidden="true"
+                            />
+                            {{ action.label }}
+                        </button>
+                    </template>
+                </div>
+                <div class="grid grid-cols-2 gap-2">
+                    <button
+                        v-if="nest.stage === 'sitting'"
+                        type="button"
+                        class="h-11 rounded-[10px] border bg-card text-sm font-semibold hover:bg-accent"
+                        @click="openFoster(current)"
+                    >
+                        Foster to…
+                    </button>
+                    <button
+                        type="button"
+                        class="h-11 rounded-[10px] border bg-card text-sm font-semibold hover:bg-accent"
+                        :class="{ 'col-span-2': nest.stage !== 'sitting' }"
+                        @click="openEdit(current)"
+                    >
+                        Edit clutch
+                    </button>
+                </div>
+            </section>
+
+            <!-- Nest empty, pair together -->
+            <section
+                v-else-if="active"
+                class="flex flex-col gap-3 rounded-2xl border bg-card p-3.5"
+            >
+                <div class="flex flex-col gap-0.5">
+                    <h2 class="text-[17px] font-bold">Nest empty</h2>
+                    <span class="text-[13px] text-muted-foreground">
+                        {{
+                            pairing.clutches.length
+                                ? `${plural(pairing.clutches.length, 'clutch')} so far. Tap when the next eggs are laid.`
+                                : 'Tap when the first eggs are laid.'
+                        }}
+                    </span>
+                </div>
+                <button
+                    type="button"
+                    class="flex h-[50px] items-center justify-center gap-2 rounded-xl bg-primary text-[15px] font-bold text-primary-foreground hover:bg-primary/90 disabled:opacity-60"
+                    :disabled="busy !== null"
+                    @click="layToday"
+                >
+                    <LoaderCircle
+                        v-if="busy === `eggs-${pairing.id}`"
+                        class="size-4 animate-spin"
+                        aria-hidden="true"
+                    />
+                    Eggs laid today
+                </button>
+                <button
+                    type="button"
+                    class="h-11 rounded-[10px] border bg-card text-sm font-semibold hover:bg-accent"
+                    @click="openAdd"
+                >
+                    Another day, or eggs from another pair…
+                </button>
+            </section>
+
+            <!-- Earlier clutches -->
+            <section
+                v-if="earlier.length"
+                aria-labelledby="earlier"
+                class="flex flex-col gap-1.5"
+            >
+                <h2
+                    id="earlier"
+                    class="px-1.5 text-[13px] font-bold tracking-[0.04em] text-muted-foreground uppercase"
+                >
+                    {{ current ? 'Earlier clutches' : 'Clutches' }}
+                </h2>
+                <div class="overflow-hidden rounded-2xl border bg-card">
+                    <div
+                        v-for="clutch in earlier"
+                        :key="clutch.id"
+                        class="flex flex-col gap-1.5 border-t px-3.5 py-3 first:border-t-0"
+                    >
+                        <div class="flex items-center justify-between gap-2">
+                            <span class="flex flex-wrap items-center gap-1.5">
+                                <b class="text-sm"
+                                    >Clutch {{ clutch.clutch_number }}</b
+                                >
+                                <span
+                                    class="rounded-md px-2 py-0.5 text-[11px] font-bold uppercase"
+                                    :class="clutchTag(clutch).tone"
+                                    >{{ clutchTag(clutch).text }}</span
+                                >
+                                <span
+                                    v-if="clutch.is_fostered"
+                                    class="rounded-md bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-900 uppercase dark:bg-amber-400/15 dark:text-amber-200"
+                                    >Fostered</span
+                                >
+                            </span>
+                            <button
+                                type="button"
+                                class="flex size-9 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground"
+                                :aria-label="`Edit clutch ${clutch.clutch_number}`"
+                                @click="openEdit(clutch)"
+                            >
+                                <Pencil class="size-4" />
+                            </button>
+                        </div>
+                        <span class="text-xs text-muted-foreground">
+                            {{ clutchDates(clutch)
+                            }}<template v-if="clutch.is_fostered">
+                                · eggs of
+                                {{ pairName(clutch.biological_parents) }}
+                            </template>
+                        </span>
+                        <p
+                            v-if="clutch.notes"
+                            class="text-xs text-muted-foreground italic"
+                        >
+                            {{ clutch.notes }}
+                        </p>
+                        <div
+                            v-if="youngstersOf(clutch.id).length"
+                            class="flex flex-wrap gap-1.5"
+                        >
+                            <Link
+                                v-for="bird in youngstersOf(clutch.id)"
+                                :key="bird.id"
+                                :href="pigeonsShow(bird.id).url"
+                                class="flex h-8 items-center rounded-lg border bg-muted/50 px-2.5 text-xs font-semibold hover:bg-accent"
+                                >{{ kidLabel(bird) }}</Link
+                            >
+                        </div>
+                        <Link
+                            v-else-if="clutch.hatched_date"
+                            :href="
+                                ringHref(
+                                    {
+                                        id: pairing.id,
+                                        sire_id: pairing.sire.id,
+                                        dam_id: pairing.dam.id,
+                                    },
+                                    {
+                                        ...clutch,
+                                        hatched_date: day(clutch.hatched_date),
+                                    },
+                                )
+                            "
+                            class="self-start text-[13px] font-semibold underline underline-offset-2"
+                            >Enter its youngsters</Link
+                        >
+                    </div>
+                </div>
+            </section>
+
+            <!-- This pair's eggs, raised by other pairs -->
+            <section
+                v-if="pairing.foster_clutches?.length"
+                aria-labelledby="raised-by-others"
+                class="flex flex-col gap-1.5"
+            >
+                <h2
+                    id="raised-by-others"
+                    class="px-1.5 text-[13px] font-bold tracking-[0.04em] text-muted-foreground uppercase"
+                >
+                    Raised by other pairs
+                </h2>
+                <div class="overflow-hidden rounded-2xl border bg-card">
+                    <div
+                        v-for="clutch in pairing.foster_clutches"
+                        :key="clutch.id"
+                        class="flex flex-col gap-1.5 border-t px-3.5 py-3 first:border-t-0"
+                    >
+                        <div class="flex items-center justify-between gap-2">
+                            <b class="text-sm">
+                                <Link
+                                    v-if="clutch.pairing"
+                                    :href="pairingsShow(clutch.pairing.id).url"
+                                    class="hover:underline"
+                                    >{{ pairName(clutch.pairing) }}</Link
+                                >
+                                · clutch {{ clutch.clutch_number }}
+                            </b>
+                            <span
+                                class="rounded-md px-2 py-0.5 text-[11px] font-bold uppercase"
+                                :class="clutchTag(clutch).tone"
+                                >{{ clutchTag(clutch).text }}</span
+                            >
+                        </div>
+                        <span class="text-xs text-muted-foreground">{{
+                            clutchDates(clutch)
+                        }}</span>
+                        <div
+                            v-if="youngstersOf(clutch.id).length"
+                            class="flex flex-wrap gap-1.5"
+                        >
+                            <Link
+                                v-for="bird in youngstersOf(clutch.id)"
+                                :key="bird.id"
+                                :href="pigeonsShow(bird.id).url"
+                                class="flex h-8 items-center rounded-lg border bg-muted/50 px-2.5 text-xs font-semibold hover:bg-accent"
+                                >{{ kidLabel(bird) }}</Link
+                            >
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <p
+                v-if="!pairing.clutches.length && !active"
+                class="rounded-2xl border border-dashed px-4 py-8 text-center text-sm text-muted-foreground"
+            >
+                No clutches were recorded for this pair.
+            </p>
         </div>
+
+        <!-- Add a clutch -->
+        <Dialog v-model:open="addOpen">
+            <DialogContent :class="SHEET">
+                <div class="pr-8">
+                    <DialogTitle>Add a clutch</DialogTitle>
+                    <DialogDescription
+                        >Eggs laid by this pair, or eggs from another pair
+                        raised here.</DialogDescription
+                    >
+                </div>
+                <form class="flex flex-col gap-3" @submit.prevent="submitAdd">
+                    <label class="flex flex-col gap-1.5 text-sm font-semibold">
+                        Eggs laid
+                        <input
+                            v-model="addForm.eggs_laid_date"
+                            type="date"
+                            :max="today"
+                            :class="FIELD"
+                        />
+                        <InputError :message="addForm.errors.eggs_laid_date" />
+                    </label>
+                    <label class="flex flex-col gap-1.5 text-sm font-semibold">
+                        <span
+                            >Hatched
+                            <span class="font-normal text-muted-foreground"
+                                >(if already)</span
+                            ></span
+                        >
+                        <input
+                            v-model="addForm.hatched_date"
+                            type="date"
+                            :min="addForm.eggs_laid_date"
+                            :max="today"
+                            :class="FIELD"
+                        />
+                        <InputError :message="addForm.errors.hatched_date" />
+                    </label>
+                    <label
+                        class="flex items-center gap-2 text-sm font-semibold"
+                    >
+                        <input
+                            v-model="addForm.is_fostered"
+                            type="checkbox"
+                            class="size-4.5 rounded border-input"
+                        />
+                        Eggs from another pair, raised here
+                    </label>
+                    <label
+                        v-if="addForm.is_fostered"
+                        class="flex flex-col gap-1.5 text-sm font-semibold"
+                    >
+                        Whose eggs
+                        <select
+                            v-model="addForm.biological_pairing_id"
+                            required
+                            :class="FIELD"
+                        >
+                            <option value="" disabled>Pick the pair</option>
+                            <option
+                                v-for="pair in activePairings"
+                                :key="pair.id"
+                                :value="pair.id"
+                            >
+                                {{ otherPairLabel(pair) }}
+                            </option>
+                        </select>
+                        <InputError
+                            :message="addForm.errors.biological_pairing_id"
+                        />
+                    </label>
+                    <label class="flex flex-col gap-1.5 text-sm font-semibold">
+                        Notes
+                        <textarea
+                            v-model="addForm.notes"
+                            rows="2"
+                            :class="TEXTAREA"
+                        />
+                    </label>
+                    <button
+                        type="submit"
+                        class="h-12 rounded-xl bg-primary text-[15px] font-bold text-primary-foreground hover:bg-primary/90 disabled:opacity-60"
+                        :disabled="addForm.processing"
+                    >
+                        Add clutch
+                    </button>
+                </form>
+            </DialogContent>
+        </Dialog>
+
+        <!-- Edit a clutch -->
+        <Dialog v-model:open="editOpen">
+            <DialogContent :class="SHEET">
+                <div class="pr-8">
+                    <DialogTitle
+                        >Clutch {{ editing?.clutch_number }}</DialogTitle
+                    >
+                    <DialogDescription
+                        >Dates, how it went, and where the youngsters
+                        went.</DialogDescription
+                    >
+                </div>
+                <form class="flex flex-col gap-3" @submit.prevent="submitEdit">
+                    <div class="grid grid-cols-2 gap-2">
+                        <label
+                            class="flex flex-col gap-1.5 text-sm font-semibold"
+                        >
+                            Eggs laid
+                            <input
+                                v-model="editForm.eggs_laid_date"
+                                type="date"
+                                :class="FIELD"
+                            />
+                        </label>
+                        <label
+                            class="flex flex-col gap-1.5 text-sm font-semibold"
+                        >
+                            <span class="flex items-center justify-between"
+                                >Hatched
+                                <button
+                                    type="button"
+                                    class="text-xs font-semibold underline underline-offset-2"
+                                    @click="editForm.hatched_date = today"
+                                >
+                                    Today
+                                </button></span
+                            >
+                            <input
+                                v-model="editForm.hatched_date"
+                                type="date"
+                                :min="editForm.eggs_laid_date"
+                                :class="FIELD"
+                            />
+                        </label>
+                    </div>
+                    <InputError :message="editForm.errors.eggs_laid_date" />
+                    <InputError :message="editForm.errors.hatched_date" />
+                    <label class="flex flex-col gap-1.5 text-sm font-semibold">
+                        How it went
+                        <select v-model="editForm.status" :class="FIELD">
+                            <option value="pending">
+                                Still in the nest (open)
+                            </option>
+                            <option value="successful">
+                                Weaned (successful)
+                            </option>
+                            <option value="unsuccessful">
+                                Clear eggs or lost (unsuccessful)
+                            </option>
+                        </select>
+                        <InputError :message="editForm.errors.status" />
+                    </label>
+                    <label
+                        v-if="editForm.status === 'successful'"
+                        class="flex flex-col gap-1.5 text-sm font-semibold"
+                    >
+                        <span
+                            >Youngsters went to
+                            <span class="font-normal text-muted-foreground"
+                                >(those entered are moved there)</span
+                            ></span
+                        >
+                        <select
+                            v-model="editForm.success_location_id"
+                            :class="FIELD"
+                        >
+                            <option value="">Keep where they are</option>
+                            <option
+                                v-for="location in locations"
+                                :key="location.id"
+                                :value="location.id"
+                            >
+                                {{ location.name
+                                }}{{ location.type === 'olr' ? ' (OLR)' : '' }}
+                            </option>
+                        </select>
+                        <InputError
+                            :message="editForm.errors.success_location_id"
+                        />
+                    </label>
+                    <label
+                        class="flex items-center gap-2 text-sm font-semibold"
+                    >
+                        <input
+                            v-model="editForm.is_fostered"
+                            type="checkbox"
+                            class="size-4.5 rounded border-input"
+                        />
+                        Eggs from another pair, raised here
+                    </label>
+                    <label
+                        v-if="editForm.is_fostered"
+                        class="flex flex-col gap-1.5 text-sm font-semibold"
+                    >
+                        Whose eggs
+                        <select
+                            v-model="editForm.biological_pairing_id"
+                            required
+                            :class="FIELD"
+                        >
+                            <option value="" disabled>Pick the pair</option>
+                            <option
+                                v-for="pair in activePairings"
+                                :key="pair.id"
+                                :value="pair.id"
+                            >
+                                {{ otherPairLabel(pair) }}
+                            </option>
+                        </select>
+                        <InputError
+                            :message="editForm.errors.biological_pairing_id"
+                        />
+                    </label>
+                    <label class="flex flex-col gap-1.5 text-sm font-semibold">
+                        Notes
+                        <textarea
+                            v-model="editForm.notes"
+                            rows="2"
+                            :class="TEXTAREA"
+                        />
+                    </label>
+                    <button
+                        type="submit"
+                        class="h-12 rounded-xl bg-primary text-[15px] font-bold text-primary-foreground hover:bg-primary/90 disabled:opacity-60"
+                        :disabled="editForm.processing"
+                    >
+                        Save clutch
+                    </button>
+                    <button
+                        v-if="editing && !youngstersOf(editing.id).length"
+                        type="button"
+                        class="h-10 text-sm font-semibold text-destructive hover:underline"
+                        @click="askDeleteClutch"
+                    >
+                        Delete this clutch
+                    </button>
+                </form>
+            </DialogContent>
+        </Dialog>
+
+        <!-- Foster the eggs to another pair -->
+        <Dialog v-model:open="fosterOpen">
+            <DialogContent :class="SHEET">
+                <div class="pr-8">
+                    <DialogTitle>Foster to another pair</DialogTitle>
+                    <DialogDescription>
+                        The eggs of clutch {{ fostering?.clutch_number }} go
+                        under another pair. They get a fostered clutch with
+                        {{ name }} as the parents, so the youngsters are
+                        recorded correctly.
+                    </DialogDescription>
+                </div>
+                <form
+                    class="flex flex-col gap-3"
+                    @submit.prevent="submitFoster"
+                >
+                    <label class="flex flex-col gap-1.5 text-sm font-semibold">
+                        Raised by
+                        <select
+                            v-model="fosterForm.target"
+                            required
+                            :class="FIELD"
+                        >
+                            <option value="" disabled>Pick the pair</option>
+                            <option
+                                v-for="pair in activePairings"
+                                :key="pair.id"
+                                :value="pair.id"
+                            >
+                                {{ otherPairLabel(pair) }}
+                            </option>
+                        </select>
+                    </label>
+                    <p
+                        v-if="!activePairings.length"
+                        class="text-[13px] text-amber-800 dark:text-amber-300"
+                    >
+                        No other pair is together right now.
+                    </p>
+                    <label class="flex flex-col gap-1.5 text-sm font-semibold">
+                        Eggs laid
+                        <input
+                            v-model="fosterForm.eggs_laid_date"
+                            type="date"
+                            :class="FIELD"
+                        />
+                        <InputError
+                            :message="fosterForm.errors.eggs_laid_date"
+                        />
+                    </label>
+                    <label class="flex flex-col gap-1.5 text-sm font-semibold">
+                        Notes
+                        <textarea
+                            v-model="fosterForm.notes"
+                            rows="2"
+                            :class="TEXTAREA"
+                        />
+                    </label>
+                    <button
+                        type="submit"
+                        class="h-12 rounded-xl bg-primary text-[15px] font-bold text-primary-foreground hover:bg-primary/90 disabled:opacity-60"
+                        :disabled="fosterForm.processing || !fosterForm.target"
+                    >
+                        Move the eggs
+                    </button>
+                </form>
+            </DialogContent>
+        </Dialog>
+
+        <!-- Are you sure? -->
+        <Dialog v-model:open="confirmOpen">
+            <DialogContent v-if="confirming" class="sm:max-w-md">
+                <DialogTitle>{{ CONFIRM[confirming].title }}</DialogTitle>
+                <DialogDescription>{{
+                    CONFIRM[confirming].body
+                }}</DialogDescription>
+                <div class="flex justify-end gap-2 pt-2">
+                    <button
+                        type="button"
+                        class="h-11 rounded-xl border px-4 text-sm font-semibold hover:bg-accent"
+                        @click="confirming = null"
+                    >
+                        Cancel
+                    </button>
+                    <button
+                        type="button"
+                        class="flex h-11 items-center gap-2 rounded-xl px-4 text-sm font-bold disabled:opacity-60"
+                        :class="
+                            confirming === 'end'
+                                ? 'bg-primary text-primary-foreground hover:bg-primary/90'
+                                : 'bg-destructive text-white hover:bg-destructive/90'
+                        "
+                        :disabled="confirmBusy"
+                        @click="runConfirm"
+                    >
+                        <LoaderCircle
+                            v-if="confirmBusy"
+                            class="size-4 animate-spin"
+                            aria-hidden="true"
+                        />
+                        {{ CONFIRM[confirming].action }}
+                    </button>
+                </div>
+            </DialogContent>
+        </Dialog>
     </AppLayout>
 </template>

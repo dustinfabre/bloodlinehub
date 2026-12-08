@@ -9,6 +9,7 @@ use App\Http\Requests\UpdatePigeonRequest;
 use App\Models\Bloodline;
 use App\Models\GoogleDriveConnection;
 use App\Models\Location;
+use App\Models\Pairing;
 use App\Models\Pigeon;
 use App\Models\PigeonMerit;
 use App\Models\PigeonStatusChange;
@@ -22,6 +23,7 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Arr;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
@@ -58,14 +60,14 @@ class PigeonController extends Controller
         $user = $request->user();
         $sort = array_key_exists((string) $request->input('sort'), self::SORTS) ? (string) $request->input('sort') : 'recent';
         
-        // Multiples of 12 so the 2- and 3-column card grids always fill complete rows
-        $perPage = (int) $request->input('per_page', 12);
-        $perPage = in_array($perPage, [12, 24, 48, 96], true) ? $perPage : 12;
+        // One page of the list; "Show more" loads the next one under it
+        $perPage = (int) $request->input('per_page', 24);
+        $perPage = in_array($perPage, [12, 24, 48, 96], true) ? $perPage : 24;
 
         $query = Pigeon::query()
             ->with([
-                'sire:id,ring_number,personal_number,color',
-                'dam:id,ring_number,personal_number,color',
+                'sire:id,name,ring_number,personal_number,color',
+                'dam:id,name,ring_number,personal_number,color',
                 'bloodlines',
                 'location:id,name,type',
                 'merits',
@@ -159,7 +161,7 @@ class PigeonController extends Controller
         $pigeons = $this->sort($query, $sort)
             ->paginate($perPage)
             ->withQueryString()
-            ->through(fn (Pigeon $pigeon) => $this->transformPigeon($pigeon));
+            ->through(fn (Pigeon $pigeon) => $this->listItem($pigeon));
 
         // Get bloodlines from the bloodlines table for filter
         $bloodlines = Bloodline::where('user_id', $user->id)
@@ -184,6 +186,10 @@ class PigeonController extends Controller
             'colors' => $colors,
             'parentOptions' => $this->parentOptions($user->id),
             'inLoftStatuses' => Pigeon::IN_LOFT_STATUSES,
+            'counts' => [
+                'in_loft' => Pigeon::where('user_id', $user->id)->inLoft()->count(),
+                'gone' => Pigeon::where('user_id', $user->id)->whereIn('status', Pigeon::GONE_STATUSES)->count(),
+            ],
             'filters' => [
                 'search' => $request->input('search'),
                 'gender' => $genders,
@@ -212,14 +218,19 @@ class PigeonController extends Controller
             ->orderBy('color')
             ->pluck('color');
 
-        // Get pre-filled data from query params (from pairing)
-        $prefill = $request->only(['sire_id', 'dam_id', 'pairing_id', 'clutch_id', 'hatch_date']);
+        // Pre-filled from where the user came from: a pair's clutch (parents, hatch date), or a ring searched for
+        // in the pigeons list that was not there yet
+        $prefill = $request->only(['sire_id', 'dam_id', 'pairing_id', 'clutch_id', 'hatch_date', 'ring_number']);
 
         $locations = Location::where('user_id', $user->id)
             ->orderBy('name')
             ->get(['id', 'name', 'type']);
 
         return Inertia::render('pigeons/Create', [
+            // One bird, or the youngsters of a nest (Add → Youngsters)
+            'mode' => $request->query('mode') === 'nest' ? 'nest' : 'one',
+            'nests' => NestYoungstersController::pickerNests($user->id, $request->integer('clutch_id') ?: null),
+            'nextRing' => NestYoungstersController::nextRing($user->id),
             'parentOptions' => $this->parentOptions($user->id),
             'bloodlines' => $bloodlines,
             'colors' => $colors,
@@ -283,6 +294,13 @@ class PigeonController extends Controller
                 ->with('success', 'Pigeon created. Now add its ancestors.');
         }
 
+        // "Save, add next": a fresh form with the next ring filled in
+        if ($request->boolean('add_next')) {
+            return redirect()
+                ->route('pigeons.create', array_filter(['ring_number' => NestYoungstersController::increment($pigeon->ring_number)]))
+                ->with('success', "{$pigeon->ring_number} saved. Next bird.");
+        }
+
         // If creating offspring from a pairing, redirect back to the pairing page
         if ($request->input('pairing_id')) {
             return redirect()
@@ -341,7 +359,80 @@ class PigeonController extends Controller
             'parentPair' => $pigeon->sire_id && $pigeon->dam_id
                 ? app(GoldenPairs::class)->forPair($pigeon->user_id, $pigeon->sire_id, $pigeon->dam_id)
                 : null,
+            // Sections to move the bird to
+            'locations' => Location::where('user_id', $pigeon->user_id)
+                ->orderBy('name')
+                ->get(['id', 'name', 'type']),
+            'races' => $this->raceRecord($pigeon),
+            'pair' => $this->currentPair($pigeon),
         ]);
+    }
+
+    /**
+     * The races the bird is entered in, newest first, with how it did: flights with a result, flights home, best
+     * place and best speed.
+     *
+     * @return list<array{id: int, name: string, kind: string, status: string, starts_on: ?string, flown: int, clocked: int, best: ?int, best_speed: ?float}>
+     */
+    private function raceRecord(Pigeon $pigeon): array
+    {
+        return DB::table('race_entries as entry')
+            ->join('races as race', 'race.id', '=', 'entry.race_id')
+            ->leftJoin('race_flights as flight', 'flight.race_id', '=', 'race.id')
+            ->leftJoin('race_results as result', fn ($join) => $join
+                ->on('result.race_flight_id', '=', 'flight.id')
+                ->on('result.pigeon_id', '=', 'entry.pigeon_id'))
+            ->where('entry.pigeon_id', $pigeon->id)
+            ->where('race.user_id', $pigeon->user_id)
+            ->groupBy('race.id', 'race.name', 'race.kind', 'race.status', 'race.starts_on')
+            ->select('race.id', 'race.name', 'race.kind', 'race.status', 'race.starts_on')
+            ->selectRaw('count(result.outcome) as flown')
+            ->selectRaw("sum(case when result.outcome = 'home' then 1 else 0 end) as clocked")
+            ->selectRaw("min(case when result.outcome = 'home' then result.position end) as best")
+            ->selectRaw("max(case when result.outcome = 'home' then result.speed end) as best_speed")
+            ->orderByRaw('race.starts_on IS NULL')
+            ->orderByDesc('race.starts_on')
+            ->orderByDesc('race.id')
+            ->get()
+            ->map(fn ($row) => [
+                'id' => (int) $row->id,
+                'name' => $row->name,
+                'kind' => $row->kind,
+                'status' => $row->status,
+                'starts_on' => $row->starts_on ? substr((string) $row->starts_on, 0, 10) : null,
+                'flown' => (int) $row->flown,
+                'clocked' => (int) $row->clocked,
+                'best' => $row->best !== null ? (int) $row->best : null,
+                'best_speed' => $row->best_speed !== null ? (float) $row->best_speed : null,
+            ])
+            ->all();
+    }
+
+    /**
+     * The breeding pair the bird is in now, if any: "Pair 3 with Bella".
+     *
+     * @return array{id: int, name: string, mate: ?array{id: int, label: string}}|null
+     */
+    private function currentPair(Pigeon $pigeon): ?array
+    {
+        $pairing = Pairing::where('user_id', $pigeon->user_id)
+            ->active()
+            ->where(fn ($query) => $query->where('sire_id', $pigeon->id)->orWhere('dam_id', $pigeon->id))
+            ->with(['sire:id,name,ring_number', 'dam:id,name,ring_number'])
+            ->latest('id')
+            ->first();
+
+        if (! $pairing) {
+            return null;
+        }
+
+        $mate = $pairing->sire_id === $pigeon->id ? $pairing->dam : $pairing->sire;
+
+        return [
+            'id' => $pairing->id,
+            'name' => $pairing->displayName(),
+            'mate' => $mate ? ['id' => $mate->id, 'label' => $mate->name ?: $mate->ring_number ?: "#{$mate->id}"] : null,
+        ];
     }
 
     public function edit(Request $request, Pigeon $pigeon, OutsideBirdSync $outsideBirds): Response
@@ -703,6 +794,24 @@ class PigeonController extends Controller
             ->implode(' ');
 
         return "select coalesce(sum(case pigeon_merits.type {$weights} else 0 end), 0) from pigeon_merits where pigeon_merits.pigeon_id = pigeons.id";
+    }
+
+    /**
+     * A bird in the pigeons list: its details, with parents in the standard pigeon search format (see CLAUDE.md):
+     * a linked loft parent (with its id), or else the outside parent recorded on the bird.
+     */
+    private function listItem(Pigeon $pigeon): array
+    {
+        $summary = $pigeon->searchSummary();
+        $parent = fn (string $side) => $summary[$side]
+            ? [...$summary[$side], 'id' => $pigeon->{"{$side}_id"}]
+            : null;
+
+        return [
+            ...$this->transformPigeon($pigeon),
+            'sire' => $parent('sire'),
+            'dam' => $parent('dam'),
+        ];
     }
 
     private function transformPigeon(Pigeon $pigeon): array

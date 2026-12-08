@@ -1,23 +1,79 @@
 <script setup lang="ts">
-import AppLayout from '@/layouts/AppLayout.vue';
-import { Button } from '@/components/ui/button';
-import { Badge } from '@/components/ui/badge';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import GoldenPairBadge from '@/components/GoldenPairBadge.vue';
+import MeritBadge from '@/components/MeritBadge.vue';
 import PigeonMerits from '@/components/PigeonMerits.vue';
+import PigeonSearchResult from '@/components/PigeonSearchResult.vue';
 import PigeonStatusMenu from '@/components/PigeonStatusMenu.vue';
-import { isAncestorRelation, relationHint, relationTitle } from '@/lib/pedigree';
+import {
+    Dialog,
+    DialogContent,
+    DialogDescription,
+    DialogFooter,
+    DialogHeader,
+    DialogTitle,
+} from '@/components/ui/dialog';
+import {
+    DropdownMenu,
+    DropdownMenuContent,
+    DropdownMenuItem,
+    DropdownMenuLabel,
+    DropdownMenuSeparator,
+    DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import AppLayout from '@/layouts/AppLayout.vue';
+import { byImportance } from '@/lib/merits';
+import {
+    isAncestorRelation,
+    relationHint,
+    relationTitle,
+} from '@/lib/pedigree';
 import { statusStyle } from '@/lib/pigeon-status';
-import { show as loftCheckShow } from '@/routes/loft-checks';
-import { formatCheckDate, formatDay } from '@/types/loft-check';
-import { edit, editPedigree, index as indexRoute, show as showRoute, pedigree as pedigreeRoute } from '@/routes/pigeons';
+import { KIND_TAGS, formatSpeed, kindTagClass, ordinal } from '@/lib/races';
 import { index as lineageIndex } from '@/routes/lineage';
+import { store as locationPigeonsStore } from '@/routes/locations/pigeons';
+import { show as loftCheckShow } from '@/routes/loft-checks';
 import { index as pairingAnalysisIndex } from '@/routes/pairing-analysis';
-import type { GoldenPairInfo, Merit, MeritLevelOption, MeritSuggestion, MeritTypeOption } from '@/types/lineage';
-import { Head, Link } from '@inertiajs/vue3';
-import { Eye, FlaskConical, GitFork, Lock, Network, Pencil } from 'lucide-vue-next';
-import { computed } from 'vue';
-import { type BreadcrumbItem } from '@/types';
+import { show as pairingShow } from '@/routes/pairings';
+import {
+    editPedigree,
+    destroy as pigeonDestroy,
+    edit as pigeonEdit,
+    index as pigeonIndex,
+    pedigree as pigeonPedigree,
+    show as pigeonShow,
+    printPedigree,
+} from '@/routes/pigeons';
+import { show as raceShow, index as racesIndex } from '@/routes/races';
+import type { BreadcrumbItem } from '@/types';
+import type {
+    GoldenPairInfo,
+    Merit,
+    MeritLevelOption,
+    MeritSuggestion,
+    MeritTypeOption,
+} from '@/types/lineage';
+import { formatCheckDate, formatDay } from '@/types/loft-check';
+import type { PigeonSearchItem } from '@/types/pigeon-search';
+import { pigeonLabel, sexLabel, type LocationOption } from '@/types/pigeons';
+import type { RaceKind } from '@/types/races';
+import { Head, Link, router } from '@inertiajs/vue3';
+import {
+    AlertTriangle,
+    Bird,
+    ChevronRight,
+    Ellipsis,
+    Eye,
+    FlaskConical,
+    GitFork,
+    Lock,
+    MapPin,
+    Network,
+    Pencil,
+    Printer,
+    Trash2,
+} from 'lucide-vue-next';
+import { computed, ref, watch } from 'vue';
+import { toast } from 'vue-sonner';
 
 interface ParentSummary {
     id: number;
@@ -27,18 +83,6 @@ interface ParentSummary {
     color: string | null;
     remarks: string | null;
     notes: string | null;
-}
-
-interface ParentDisplay {
-    key: 'sire' | 'dam';
-    title: string;
-    linked: ParentSummary | null;
-    label: string;
-    details: string;
-    remarks: string | null;
-    notes: string | null;
-    // Notes typed on this pigeon's own record about a linked parent
-    recordNotes: string | null;
 }
 
 interface Pigeon {
@@ -52,6 +96,7 @@ interface Pigeon {
     ring_number: string | null;
     personal_number: string | null;
     color: string | null;
+    bloodline: string | null;
     remarks: string | null;
     notes: string | null;
     photo_url: string | null;
@@ -75,8 +120,14 @@ interface Pigeon {
     dam_ring_number: string | null;
     dam_color: string | null;
     dam_notes: string | null;
-    pedigree: { serial: string; is_public: boolean; visibility: 'private' | 'password' | 'public' } | null;
+    pedigree: {
+        serial: string;
+        is_public: boolean;
+        visibility: 'private' | 'password' | 'public';
+    } | null;
     merits: Merit[];
+    location_id: number | null;
+    location: LocationOption | null;
 }
 
 interface StatusChange {
@@ -98,7 +149,25 @@ interface Child {
     status: string;
     color: string | null;
     // The child's other parent; id is null when it is an external bird
-    mate: { side: 'sire' | 'dam'; id: number | null; name: string | null; ring_number: string | null; personal_number: string | null } | null;
+    mate: {
+        side: 'sire' | 'dam';
+        id: number | null;
+        name: string | null;
+        ring_number: string | null;
+        personal_number: string | null;
+    } | null;
+}
+
+interface RaceRow {
+    id: number;
+    name: string;
+    kind: RaceKind;
+    status: string;
+    starts_on: string | null;
+    flown: number;
+    clocked: number;
+    best: number | null;
+    best_speed: number | null;
 }
 
 const props = defineProps<{
@@ -111,21 +180,203 @@ const props = defineProps<{
     parentPair: GoldenPairInfo | null;
     // Status changes, most recent first: when the bird went missing, came back, etc.
     statusHistory: StatusChange[];
+    locations: LocationOption[];
+    races: RaceRow[];
+    // The breeding pair the bird is in now
+    pair: {
+        id: number;
+        name: string;
+        mate: { id: number; label: string } | null;
+    } | null;
 }>();
+
+const label = computed(() => pigeonLabel(props.pigeon));
+
+const breadcrumbs: BreadcrumbItem[] = [
+    { title: 'Pigeons', href: pigeonIndex().url },
+    { title: label.value, href: pigeonShow(props.pigeon.id).url },
+];
+
+const subtitle = computed(() =>
+    [
+        sexLabel(props.pigeon.gender),
+        [props.pigeon.bloodline, props.pigeon.color]
+            .filter(Boolean)
+            .join(' • '),
+    ]
+        .filter(Boolean)
+        .join(' · '),
+);
+
+const merits = computed(() => byImportance(props.pigeon.merits));
 
 // Pairing Analysis pre-filled with this bird on its side of the pair
 const pairingAnalysisUrl = computed(() => {
-    if (props.pigeon.gender === 'male') return pairingAnalysisIndex({ query: { sire: props.pigeon.id } }).url;
-    if (props.pigeon.gender === 'female') return pairingAnalysisIndex({ query: { dam: props.pigeon.id } }).url;
-    return null;
+    if (props.pigeon.gender === 'male')
+        return pairingAnalysisIndex({ query: { sire: props.pigeon.id } }).url;
+    if (props.pigeon.gender === 'female')
+        return pairingAnalysisIndex({ query: { dam: props.pigeon.id } }).url;
+    return pairingAnalysisIndex().url;
 });
 
-// Photos of relatives, named by their place in the family (father's side first), and the certificates and documents
+const familyUrl = computed(
+    () => lineageIndex({ query: { pigeon: props.pigeon.id } }).url,
+);
+
+// ---- Tabs ----
+
+type Tab = 'overview' | 'family' | 'races' | 'records';
+const TABS: { value: Tab; label: string }[] = [
+    { value: 'overview', label: 'Overview' },
+    { value: 'family', label: 'Family' },
+    { value: 'races', label: 'Races' },
+    { value: 'records', label: 'Records' },
+];
+
+const initialTab = (): Tab => {
+    if (typeof window === 'undefined') return 'overview';
+    const tab = new URLSearchParams(window.location.search).get('tab');
+    return TABS.some((option) => option.value === tab)
+        ? (tab as Tab)
+        : 'overview';
+};
+const tab = ref<Tab>(initialTab());
+
+// Keep the tab in the address, so Back and a refresh come back to it
+watch(tab, (value) => {
+    const url = new URL(window.location.href);
+    if (value === 'overview') url.searchParams.delete('tab');
+    else url.searchParams.set('tab', value);
+    window.history.replaceState(window.history.state, '', url);
+});
+
+// ---- Overview ----
+
+interface ParentRow {
+    key: 'S' | 'D';
+    id: number | null;
+    line1: string;
+    line2: string;
+    notes: string[];
+}
+
+const parentRow = (side: 'sire' | 'dam'): ParentRow | null => {
+    const linked = props.pigeon[side];
+    const key = side === 'sire' ? 'S' : 'D';
+    if (linked) {
+        return {
+            key,
+            id: linked.id,
+            line1: `${linked.name || 'Unnamed'} - ${linked.ring_number || linked.personal_number || '—'}`,
+            line2: linked.color ?? '',
+            notes: [
+                linked.remarks,
+                linked.notes,
+                props.pigeon[`${side}_notes`],
+            ].filter((note): note is string => !!note),
+        };
+    }
+    const name = props.pigeon[`${side}_name`];
+    const ring = props.pigeon[`${side}_ring_number`];
+    const color = props.pigeon[`${side}_color`];
+    const remarks = props.pigeon[`${side}_notes`];
+    if (!name && !ring && !color && !remarks) return null;
+    return {
+        key,
+        id: null,
+        line1: `${name || 'Unnamed'} - ${ring || '—'}`,
+        line2: [color, 'from outside, not in your loft']
+            .filter(Boolean)
+            .join(' · '),
+        notes: remarks ? [remarks] : [],
+    };
+};
+
+const parents = computed(() =>
+    [parentRow('sire'), parentRow('dam')].filter(
+        (row): row is ParentRow => row !== null,
+    ),
+);
+
+const details = computed(() =>
+    [
+        {
+            key: 'Hatched',
+            value: props.pigeon.hatch_date
+                ? formatDay(props.pigeon.hatch_date)
+                : 'Not recorded',
+        },
+        {
+            key: 'Section',
+            value: props.pigeon.location?.name ?? 'No section',
+        },
+        {
+            key: 'Bred by',
+            value: props.pigeon.bred_in_loft
+                ? 'Your loft'
+                : props.pigeon.bred_by || '—',
+        },
+        {
+            key: 'Personal number',
+            value: props.pigeon.personal_number || '—',
+        },
+    ].filter(Boolean),
+);
+
+const VISIBILITY = {
+    public: 'Public',
+    password: 'Password',
+    private: 'Private',
+} as const;
+
+// ---- Family ----
+
+// A youngster in the standard pigeon format, with this bird and its mate as the parents
+const childItem = (child: Child): PigeonSearchItem => {
+    const me = {
+        ring_number: props.pigeon.ring_number,
+        name: props.pigeon.name,
+    };
+    const mate = child.mate
+        ? {
+              ring_number: child.mate.ring_number ?? child.mate.personal_number,
+              name: child.mate.name,
+          }
+        : null;
+    const iAmSire = child.mate
+        ? child.mate.side === 'dam'
+        : props.pigeon.gender !== 'female';
+    return {
+        id: child.id,
+        name: child.name,
+        ring_number: child.ring_number,
+        personal_number: child.personal_number,
+        gender: child.gender,
+        color: child.color,
+        bloodline: null,
+        sire: iAmSire ? me : mate,
+        dam: iAmSire ? mate : me,
+    };
+};
+
+const youngsterCounts = computed(() => ({
+    total: props.children.length,
+    cocks: props.children.filter((child) => child.gender === 'male').length,
+    hens: props.children.filter((child) => child.gender === 'female').length,
+}));
+
+// ---- Records: photos of relatives and certificates ----
+
+const isPublic = (url: string) =>
+    (props.pigeon.pedigree_images_public ?? []).includes(url);
+
 const relativePhotos = computed(() => {
     const relations = props.pigeon.pedigree_image_relations ?? {};
     // Ancestors generation by generation (father's side first), then other relatives
     const order = (relation: string) =>
-        isAncestorRelation(relation) ? `${relation.length}:${relation.replace(/S/g, '0').replace(/D/g, '1')}` : `9:${relation}`;
+        isAncestorRelation(relation)
+            ? `${relation.length}:${relation.replace(/S/g, '0').replace(/D/g, '1')}`
+            : `9:${relation}`;
     return (props.pigeon.pedigree_images ?? [])
         .filter((url) => relations[url])
         .map((url) => ({
@@ -137,254 +388,626 @@ const relativePhotos = computed(() => {
         }))
         .sort((a, b) => order(a.position).localeCompare(order(b.position)));
 });
-// Shown on the pedigree, or only to the owner
-const isPublic = (url: string) => (props.pigeon.pedigree_images_public ?? []).includes(url);
 
 const certificates = computed(() =>
-    (props.pigeon.pedigree_images ?? []).filter((url) => !props.pigeon.pedigree_image_relations?.[url]),
+    (props.pigeon.pedigree_images ?? []).filter(
+        (url) => !props.pigeon.pedigree_image_relations?.[url],
+    ),
 );
 
-const pigeonLabel = computed(() => props.pigeon.name || props.pigeon.ring_number || props.pigeon.personal_number || `Pigeon #${props.pigeon.id}`);
+// ---- Move to a section ----
 
-const breadcrumbs: BreadcrumbItem[] = [
-    { title: 'Pigeons', href: indexRoute().url },
-    { title: pigeonLabel.value, href: showRoute({ pigeon: props.pigeon.id }).url },
-];
+const moving = ref(false);
 
-const genderName = (gender: string | null) => {
-    if (gender === 'male') return 'Cock';
-    if (gender === 'female') return 'Hen';
-    return null;
+const moveTo = (location: LocationOption) => {
+    moving.value = true;
+    router.post(
+        locationPigeonsStore({ location: location.id }).url,
+        { pigeon_ids: [props.pigeon.id] },
+        {
+            preserveScroll: true,
+            onSuccess: () =>
+                toast.success(`${label.value} moved to ${location.name}`),
+            onError: (errors) =>
+                toast.error(errors.pigeon_ids ?? 'The bird could not move'),
+            onFinish: () => (moving.value = false),
+        },
+    );
 };
 
-const genderLabel = computed(() => genderName(props.pigeon.gender) ?? 'Not specified');
+// ---- Delete: type the ring to confirm ----
 
-const hatchDateFormatted = computed(() => {
-    if (!props.pigeon.hatch_date) return 'Not recorded';
-    return new Date(props.pigeon.hatch_date).toLocaleDateString('en-US', {
-        year: 'numeric',
-        month: 'long',
-        day: 'numeric',
+const showDelete = ref(false);
+const deleteInput = ref('');
+const deleting = ref(false);
+
+const deleteRing = computed(
+    () =>
+        props.pigeon.ring_number ||
+        props.pigeon.personal_number ||
+        `#${props.pigeon.id}`,
+);
+const canDelete = computed(
+    () =>
+        deleteInput.value.trim().toUpperCase() ===
+        deleteRing.value.toUpperCase(),
+);
+
+const openDelete = () => {
+    deleteInput.value = '';
+    showDelete.value = true;
+};
+
+const confirmDelete = () => {
+    if (!canDelete.value) return;
+    deleting.value = true;
+    router.delete(pigeonDestroy(props.pigeon.id).url, {
+        onSuccess: () => toast.success(`${label.value} deleted`),
+        onFinish: () => (deleting.value = false),
     });
-});
-
-const buildParent = (key: 'sire' | 'dam', title: string): ParentDisplay | null => {
-    const linked = props.pigeon[key];
-    if (linked) {
-        return {
-            key,
-            title,
-            linked,
-            label: linked.name || linked.ring_number || linked.personal_number || `Pigeon #${linked.id}`,
-            details: [linked.name ? linked.ring_number : null, linked.color].filter(Boolean).join(' · '),
-            remarks: linked.remarks,
-            notes: linked.notes,
-            recordNotes: props.pigeon[`${key}_notes`],
-        };
-    }
-
-    const name = props.pigeon[`${key}_name`];
-    const ringNumber = props.pigeon[`${key}_ring_number`];
-    const color = props.pigeon[`${key}_color`];
-    const remarks = props.pigeon[`${key}_notes`];
-    if (!name && !ringNumber && !color && !remarks) return null;
-
-    // External parents only have remarks, which are shown on the pedigree
-    return {
-        key,
-        title,
-        linked: null,
-        label: name || ringNumber || 'Unknown',
-        details: [name ? ringNumber : null, color].filter(Boolean).join(' · '),
-        remarks,
-        notes: null,
-        recordNotes: null,
-    };
 };
 
-const parents = computed(() =>
-    [buildParent('sire', 'Sire (Father)'), buildParent('dam', 'Dam (Mother)')].filter((parent): parent is ParentDisplay => parent !== null),
-);
-
-const childLabel = (child: Child) => child.name || child.ring_number || child.personal_number || `Pigeon #${child.id}`;
-
-const mateLabel = (mate: NonNullable<Child['mate']>) => mate.name || mate.ring_number || mate.personal_number || 'Unknown';
-
-const childDetails = (child: Child) => {
-    // Hatch dates are plain dates, so format them in UTC to avoid shifting a day
-    const hatched = child.hatch_date
-        ? `Hatched ${new Date(child.hatch_date).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' })}`
-        : null;
-    return [child.name ? child.ring_number : null, child.color, hatched].filter(Boolean).join(' · ');
-};
+const SHORTCUT =
+    'flex min-h-16 flex-col items-center justify-center gap-1.5 rounded-xl border bg-card px-1 text-xs font-semibold hover:bg-accent';
 </script>
 
 <template>
-    <Head :title="pigeonLabel" />
+    <Head :title="label" />
+
     <AppLayout :breadcrumbs="breadcrumbs">
-        <div class="flex h-full flex-1 flex-col gap-6 p-6">
-            <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                <h1 class="text-3xl font-bold">{{ pigeonLabel }}</h1>
-                <div class="flex flex-wrap gap-2">
-                    <Link :href="lineageIndex({ query: { pigeon: pigeon.id } }).url">
-                        <Button variant="outline">
-                            <GitFork class="mr-2 h-4 w-4" />
-                            Lineage
-                        </Button>
+        <div
+            class="mx-auto flex w-full max-w-5xl flex-col gap-4 px-4 pt-4 pb-10 md:px-7 md:pt-6"
+        >
+            <!-- Who the bird is -->
+            <header class="flex items-start gap-3.5">
+                <a
+                    v-if="pigeon.photos.length"
+                    :href="pigeon.photos[0]"
+                    target="_blank"
+                    class="relative block size-26 shrink-0 overflow-hidden rounded-2xl bg-secondary md:size-32"
+                    :aria-label="`Open photo of ${label}`"
+                >
+                    <img
+                        :src="pigeon.photos[0]"
+                        :alt="label"
+                        class="size-full object-cover"
+                    />
+                    <span
+                        v-if="pigeon.photos.length > 1"
+                        class="absolute right-1.5 bottom-1.5 rounded-md bg-navy/80 px-1.5 py-0.5 text-[11px] font-bold text-white"
+                        >1/{{ pigeon.photos.length }}</span
+                    >
+                </a>
+                <Link
+                    v-else
+                    :href="pigeonEdit(pigeon.id).url"
+                    class="flex size-26 shrink-0 flex-col items-center justify-center gap-1 rounded-2xl bg-secondary text-[11px] font-semibold text-muted-foreground md:size-32"
+                >
+                    <Bird class="size-10 opacity-60" aria-hidden="true" />
+                    Add photo
+                </Link>
+
+                <div class="flex min-w-0 flex-1 flex-col gap-1">
+                    <h1
+                        class="text-2xl leading-7 font-bold break-words md:text-[28px] md:leading-9"
+                    >
+                        {{ pigeon.name || 'Unnamed' }}
+                    </h1>
+                    <p
+                        v-if="pigeon.ring_number || pigeon.personal_number"
+                        class="text-xl leading-6 font-semibold tracking-wide tabular-nums"
+                    >
+                        {{ pigeon.ring_number || pigeon.personal_number }}
+                    </p>
+                    <p
+                        v-if="subtitle"
+                        class="text-[13px] text-muted-foreground"
+                    >
+                        {{ subtitle }}
+                    </p>
+                </div>
+
+                <div class="flex shrink-0 gap-1">
+                    <Link
+                        :href="pigeonEdit(pigeon.id).url"
+                        class="flex h-11 items-center gap-1.5 rounded-lg px-3 text-[15px] font-bold hover:bg-accent md:border md:bg-card md:text-sm"
+                    >
+                        <Pencil
+                            class="hidden size-4 md:block"
+                            aria-hidden="true"
+                        />
+                        Edit
                     </Link>
-                    <Link v-if="pairingAnalysisUrl" :href="pairingAnalysisUrl">
-                        <Button variant="outline">
-                            <FlaskConical class="mr-2 h-4 w-4" />
-                            Pairing Analysis
-                        </Button>
+                    <DropdownMenu>
+                        <DropdownMenuTrigger
+                            class="flex size-11 items-center justify-center rounded-lg hover:bg-accent md:border md:bg-card"
+                            aria-label="More: pedigree, print, delete"
+                        >
+                            <Ellipsis class="size-5" aria-hidden="true" />
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end" class="w-56">
+                            <DropdownMenuItem as-child>
+                                <Link :href="editPedigree(pigeon.id).url">
+                                    <Network class="size-4" />
+                                    Fill in ancestors
+                                </Link>
+                            </DropdownMenuItem>
+                            <DropdownMenuItem as-child>
+                                <a
+                                    :href="printPedigree(pigeon.id).url"
+                                    target="_blank"
+                                >
+                                    <Printer class="size-4" />
+                                    Print pedigree
+                                </a>
+                            </DropdownMenuItem>
+                            <DropdownMenuSeparator />
+                            <DropdownMenuItem
+                                class="text-destructive focus:text-destructive"
+                                @select="openDelete"
+                            >
+                                <Trash2 class="size-4" />
+                                Delete pigeon
+                            </DropdownMenuItem>
+                        </DropdownMenuContent>
+                    </DropdownMenu>
+                </div>
+            </header>
+
+            <!-- Status (tap to change) and merits -->
+            <div class="flex flex-wrap items-center gap-1.5">
+                <PigeonStatusMenu
+                    :pigeon="pigeon"
+                    :label="label"
+                    class="h-9 px-3 text-[13px]"
+                />
+                <span
+                    v-if="pigeon.status_since"
+                    class="mr-1 text-xs text-muted-foreground"
+                    >since {{ formatDay(pigeon.status_since) }}</span
+                >
+                <MeritBadge
+                    v-for="(merit, index) in merits"
+                    :key="`${merit.type}-${index}`"
+                    :merit="merit"
+                />
+            </div>
+
+            <!-- The four ways on from a bird -->
+            <nav
+                aria-label="Shortcuts"
+                class="grid grid-cols-4 gap-2 md:max-w-xl"
+            >
+                <Link :href="pigeonPedigree(pigeon.id).url" :class="SHORTCUT">
+                    <Network class="size-5" aria-hidden="true" />
+                    Pedigree
+                </Link>
+                <Link :href="familyUrl" :class="SHORTCUT">
+                    <GitFork class="size-5" aria-hidden="true" />
+                    Family
+                </Link>
+                <Link :href="pairingAnalysisUrl" :class="SHORTCUT">
+                    <FlaskConical class="size-5" aria-hidden="true" />
+                    Test a pair
+                </Link>
+                <DropdownMenu>
+                    <DropdownMenuTrigger
+                        :class="SHORTCUT"
+                        :disabled="moving || !locations.length"
+                        :aria-label="
+                            locations.length
+                                ? 'Move to another section'
+                                : 'Move: add a section on the Locations page first'
+                        "
+                    >
+                        <MapPin class="size-5" aria-hidden="true" />
+                        Move
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end" class="w-56">
+                        <DropdownMenuLabel>Move to section</DropdownMenuLabel>
+                        <DropdownMenuItem
+                            v-for="location in locations"
+                            :key="location.id"
+                            :disabled="location.id === pigeon.location_id"
+                            @select="moveTo(location)"
+                        >
+                            {{ location.name }}
+                            <span
+                                v-if="location.id === pigeon.location_id"
+                                class="ml-auto text-xs text-muted-foreground"
+                                >here now</span
+                            >
+                        </DropdownMenuItem>
+                    </DropdownMenuContent>
+                </DropdownMenu>
+            </nav>
+
+            <!-- About this bird -->
+            <div
+                role="tablist"
+                aria-label="About this bird"
+                class="grid grid-cols-4 gap-1 rounded-xl bg-muted p-1 md:max-w-xl"
+            >
+                <button
+                    v-for="option in TABS"
+                    :id="`tab-${option.value}`"
+                    :key="option.value"
+                    type="button"
+                    role="tab"
+                    :aria-selected="tab === option.value"
+                    :aria-controls="`panel-${option.value}`"
+                    class="h-10 rounded-[9px] text-sm transition-colors"
+                    :class="
+                        tab === option.value
+                            ? 'bg-card font-bold shadow-xs'
+                            : 'font-semibold text-muted-foreground hover:text-foreground'
+                    "
+                    @click="tab = option.value"
+                >
+                    {{ option.label }}
+                </button>
+            </div>
+
+            <!-- Overview -->
+            <div
+                v-if="tab === 'overview'"
+                id="panel-overview"
+                role="tabpanel"
+                aria-labelledby="tab-overview"
+                class="grid items-start gap-3 lg:grid-cols-2"
+            >
+                <section
+                    aria-labelledby="parents-title"
+                    class="overflow-hidden rounded-2xl border bg-card"
+                >
+                    <div
+                        class="flex items-center justify-between gap-2 px-3.5 pt-3 pb-1"
+                    >
+                        <h2 id="parents-title" class="text-base font-bold">
+                            Parents
+                        </h2>
+                        <GoldenPairBadge
+                            v-if="parentPair?.golden"
+                            :winners="parentPair.winner_count"
+                            :offspring="parentPair.offspring"
+                        />
+                    </div>
+                    <component
+                        :is="parent.id ? Link : 'div'"
+                        v-for="parent in parents"
+                        :key="parent.key"
+                        :href="
+                            parent.id ? pigeonShow(parent.id).url : undefined
+                        "
+                        class="flex gap-2.5 border-t px-3.5 py-2.5"
+                        :class="{ 'hover:bg-accent/60': parent.id }"
+                    >
+                        <span
+                            class="flex size-7 shrink-0 items-center justify-center rounded-lg bg-navy text-[13px] font-bold text-gold"
+                            :aria-label="parent.key === 'S' ? 'Sire' : 'Dam'"
+                            >{{ parent.key }}</span
+                        >
+                        <span class="flex min-w-0 flex-1 flex-col gap-0.5">
+                            <span class="truncate text-sm font-semibold">{{
+                                parent.line1
+                            }}</span>
+                            <span
+                                v-if="parent.line2"
+                                class="text-xs text-muted-foreground"
+                                >{{ parent.line2 }}</span
+                            >
+                            <span
+                                v-for="(note, index) in parent.notes"
+                                :key="index"
+                                class="line-clamp-2 text-xs text-muted-foreground italic"
+                                >{{ note }}</span
+                            >
+                        </span>
+                        <ChevronRight
+                            v-if="parent.id"
+                            class="mt-1.5 size-4 shrink-0 text-muted-foreground"
+                            aria-hidden="true"
+                        />
+                    </component>
+                    <div
+                        v-if="!parents.length"
+                        class="flex items-center justify-between gap-3 border-t px-3.5 py-3 text-sm text-muted-foreground"
+                    >
+                        No parents recorded
+                        <Link
+                            :href="pigeonEdit(pigeon.id).url"
+                            class="font-semibold text-foreground hover:underline"
+                            >Add parents</Link
+                        >
+                    </div>
+                </section>
+
+                <section
+                    aria-labelledby="details-title"
+                    class="rounded-2xl border bg-card px-3.5 pt-1 pb-1"
+                >
+                    <h2
+                        id="details-title"
+                        class="mt-2.5 mb-1 text-base font-bold"
+                    >
+                        Details
+                    </h2>
+                    <dl>
+                        <div
+                            v-for="(detail, index) in details"
+                            :key="detail.key"
+                            class="flex justify-between gap-3 py-2 text-sm"
+                            :class="{ 'border-t': index > 0 }"
+                        >
+                            <dt class="text-muted-foreground">
+                                {{ detail.key }}
+                            </dt>
+                            <dd class="text-right font-semibold">
+                                {{ detail.value }}
+                            </dd>
+                        </div>
+                        <div
+                            v-if="pair"
+                            class="flex justify-between gap-3 border-t py-2 text-sm"
+                        >
+                            <dt class="text-muted-foreground">In pair</dt>
+                            <dd class="text-right font-semibold">
+                                <Link
+                                    :href="pairingShow(pair.id).url"
+                                    class="hover:underline"
+                                    >{{ pair.name
+                                    }}<template v-if="pair.mate">
+                                        with {{ pair.mate.label }}</template
+                                    ></Link
+                                >
+                            </dd>
+                        </div>
+                    </dl>
+                </section>
+
+                <section
+                    aria-labelledby="notes-title"
+                    class="flex flex-col gap-2.5 rounded-2xl border bg-card px-3.5 py-3"
+                >
+                    <div class="flex items-center justify-between">
+                        <h2 id="notes-title" class="text-base font-bold">
+                            Notes
+                        </h2>
+                        <Link
+                            :href="pigeonEdit(pigeon.id).url"
+                            class="text-[13px] font-semibold hover:underline"
+                            >Edit</Link
+                        >
+                    </div>
+                    <div class="flex flex-col gap-0.5">
+                        <span
+                            class="text-xs font-bold tracking-wide text-muted-foreground uppercase"
+                            >On the pedigree</span
+                        >
+                        <p class="text-sm whitespace-pre-wrap">
+                            {{ pigeon.remarks || 'No remarks yet.' }}
+                        </p>
+                    </div>
+                    <div
+                        class="flex flex-col gap-0.5 rounded-lg bg-muted p-2.5"
+                    >
+                        <span
+                            class="flex items-center gap-1 text-xs font-bold tracking-wide text-muted-foreground uppercase"
+                        >
+                            <Lock class="size-3" aria-hidden="true" />
+                            Private
+                        </span>
+                        <p class="text-sm whitespace-pre-wrap">
+                            {{ pigeon.notes || 'No private notes.' }}
+                        </p>
+                    </div>
+                </section>
+
+                <section
+                    aria-labelledby="pedigree-title"
+                    class="flex flex-col gap-3 rounded-2xl bg-navy p-3.5 text-white"
+                >
+                    <div class="flex items-center justify-between gap-2">
+                        <h2 id="pedigree-title" class="text-base font-bold">
+                            Pedigree
+                        </h2>
+                        <span
+                            v-if="pigeon.pedigree"
+                            class="rounded-md px-2 py-0.5 text-xs font-bold uppercase"
+                            :class="
+                                pigeon.pedigree.visibility === 'private'
+                                    ? 'bg-white/15 text-white'
+                                    : 'bg-gold text-navy'
+                            "
+                            >{{ VISIBILITY[pigeon.pedigree.visibility] }}</span
+                        >
+                    </div>
+                    <p class="text-[13px] text-white/75">
+                        Five generations, with photos of the bird and its
+                        ancestors.<template v-if="pigeon.pedigree">
+                            No. {{ pigeon.pedigree.serial }}</template
+                        >
+                    </p>
+                    <div class="grid grid-cols-2 gap-2">
+                        <Link
+                            :href="pigeonPedigree(pigeon.id).url"
+                            class="flex h-11 items-center justify-center rounded-xl bg-white text-sm font-bold text-navy hover:bg-white/90"
+                            >Open</Link
+                        >
+                        <Link
+                            :href="editPedigree(pigeon.id).url"
+                            class="flex h-11 items-center justify-center rounded-xl border border-white/25 text-sm font-semibold hover:bg-white/10"
+                            >Fill in ancestors</Link
+                        >
+                    </div>
+                </section>
+            </div>
+
+            <!-- Family -->
+            <div
+                v-else-if="tab === 'family'"
+                id="panel-family"
+                role="tabpanel"
+                aria-labelledby="tab-family"
+                class="flex flex-col gap-3"
+            >
+                <div class="grid grid-cols-3 gap-2 md:max-w-xl">
+                    <div class="flex flex-col rounded-xl border bg-card p-2.5">
+                        <span class="text-[22px] font-bold">{{
+                            youngsterCounts.total
+                        }}</span>
+                        <span class="text-xs text-muted-foreground"
+                            >youngsters</span
+                        >
+                    </div>
+                    <div class="flex flex-col rounded-xl border bg-card p-2.5">
+                        <span class="text-[22px] font-bold">{{
+                            youngsterCounts.cocks
+                        }}</span>
+                        <span class="text-xs text-muted-foreground">cocks</span>
+                    </div>
+                    <div class="flex flex-col rounded-xl border bg-card p-2.5">
+                        <span class="text-[22px] font-bold">{{
+                            youngsterCounts.hens
+                        }}</span>
+                        <span class="text-xs text-muted-foreground">hens</span>
+                    </div>
+                </div>
+
+                <section
+                    aria-labelledby="youngsters-title"
+                    class="overflow-hidden rounded-2xl border bg-card"
+                >
+                    <div
+                        class="flex items-baseline justify-between px-3.5 pt-3 pb-2"
+                    >
+                        <h2 id="youngsters-title" class="text-base font-bold">
+                            Youngsters
+                        </h2>
+                        <Link
+                            :href="familyUrl"
+                            class="text-[13px] font-semibold hover:underline"
+                            >Full family ›</Link
+                        >
+                    </div>
+                    <Link
+                        v-for="child in children"
+                        :key="child.id"
+                        :href="pigeonShow(child.id).url"
+                        class="block border-t px-3.5 py-2.5 hover:bg-accent/60"
+                    >
+                        <PigeonSearchResult :pigeon="childItem(child)">
+                            <template #aside>
+                                <span class="ml-auto flex shrink-0 gap-1">
+                                    <span
+                                        v-if="sexLabel(child.gender)"
+                                        class="rounded-[5px] bg-muted px-1.5 py-px text-[11px] font-semibold"
+                                        >{{ sexLabel(child.gender) }}</span
+                                    >
+                                    <span
+                                        class="rounded-full px-2 py-px text-[11px] font-semibold"
+                                        :class="
+                                            statusStyle(child.status).className
+                                        "
+                                        >{{
+                                            statusStyle(child.status).label
+                                        }}</span
+                                    >
+                                </span>
+                            </template>
+                            <div v-if="child.hatch_date">
+                                Hatched {{ formatDay(child.hatch_date) }}
+                            </div>
+                        </PigeonSearchResult>
                     </Link>
-                    <Link :href="pedigreeRoute({ pigeon: pigeon.id }).url">
-                        <Button variant="outline">
-                            <Network class="mr-2 h-4 w-4" />
-                            View Pedigree
-                        </Button>
-                    </Link>
-                    <Link :href="edit({ pigeon: pigeon.id }).url">
-                        <Button>Edit pigeon</Button>
-                    </Link>
+                    <p
+                        v-if="!children.length"
+                        class="border-t px-3.5 py-4 text-sm text-muted-foreground"
+                    >
+                        No youngsters recorded for this bird yet.
+                    </p>
+                </section>
+            </div>
+
+            <!-- Races -->
+            <div
+                v-else-if="tab === 'races'"
+                id="panel-races"
+                role="tabpanel"
+                aria-labelledby="tab-races"
+                class="flex flex-col gap-2.5"
+            >
+                <Link
+                    v-for="race in races"
+                    :key="race.id"
+                    :href="raceShow({ race: race.id }).url"
+                    class="flex items-center gap-3 rounded-2xl border bg-card px-3.5 py-3 hover:bg-accent/60"
+                >
+                    <span class="flex min-w-0 flex-1 flex-col gap-1">
+                        <span class="flex flex-wrap items-center gap-2">
+                            <span class="text-[15px] font-bold">{{
+                                race.name
+                            }}</span>
+                            <span
+                                :class="[
+                                    kindTagClass,
+                                    KIND_TAGS[race.kind]?.className,
+                                    'px-1.5 py-0.5 text-[10px]',
+                                ]"
+                                >{{
+                                    KIND_TAGS[race.kind]?.label ?? race.kind
+                                }}</span
+                            >
+                        </span>
+                        <span class="text-[13px] text-muted-foreground">
+                            <template v-if="race.flown">
+                                {{ race.flown }}
+                                {{ race.flown === 1 ? 'flight' : 'flights' }} ·
+                                {{ race.clocked }} home
+                                <template v-if="race.best">
+                                    · best {{ ordinal(race.best) }}</template
+                                >
+                                <template v-if="race.best_speed">
+                                    ·
+                                    {{ formatSpeed(race.best_speed) }}
+                                    m/min</template
+                                >
+                            </template>
+                            <template v-else>Entered, no results yet</template>
+                            <template v-if="race.starts_on">
+                                · {{ formatDay(race.starts_on) }}</template
+                            >
+                        </span>
+                    </span>
+                    <ChevronRight
+                        class="size-4 shrink-0 text-muted-foreground"
+                        aria-hidden="true"
+                    />
+                </Link>
+                <div
+                    v-if="!races.length"
+                    class="flex flex-col items-center gap-2 rounded-2xl border border-dashed px-4 py-8 text-center"
+                >
+                    <p class="text-sm text-muted-foreground">
+                        {{ pigeon.name || 'This bird' }} is not in any race yet.
+                    </p>
+                    <Link
+                        :href="racesIndex().url"
+                        class="text-sm font-semibold hover:underline"
+                        >Go to Races</Link
+                    >
                 </div>
             </div>
 
-            <div class="grid gap-6 lg:grid-cols-2">
-                <!-- General Information -->
-                <Card>
-                    <CardHeader>
-                        <CardTitle>General Information</CardTitle>
-                    </CardHeader>
-                    <CardContent class="space-y-4">
-                        <!-- Photos: the main one large, the rest underneath -->
-                        <div v-if="pigeon.photos.length" class="mb-4 space-y-2">
-                            <!-- The whole photo, never cropped: birds are often shot upright or in the hand -->
-                            <a :href="pigeon.photos[0]" target="_blank" class="block overflow-hidden rounded-lg border bg-muted">
-                                <img
-                                    :src="pigeon.photos[0]"
-                                    :alt="pigeonLabel"
-                                    class="aspect-[4/3] w-full object-contain transition-transform hover:scale-105"
-                                />
-                            </a>
-                            <div v-if="pigeon.photos.length > 1" class="grid grid-cols-4 gap-2">
-                                <a
-                                    v-for="(photo, index) in pigeon.photos.slice(1)"
-                                    :key="photo"
-                                    :href="photo"
-                                    target="_blank"
-                                    class="block overflow-hidden rounded-md border"
-                                >
-                                    <img
-                                        :src="photo"
-                                        :alt="`${pigeonLabel} photo ${index + 2}`"
-                                        loading="lazy"
-                                        class="aspect-square w-full object-cover transition-transform hover:scale-105"
-                                    />
-                                </a>
-                            </div>
-                        </div>
-                        <div v-if="pigeon.name">
-                            <p class="text-sm text-muted-foreground">Name</p>
-                            <p class="font-medium">{{ pigeon.name }}</p>
-                        </div>
-                        <div>
-                            <p class="text-sm text-muted-foreground">Gender</p>
-                            <Badge variant="outline">{{ genderLabel }}</Badge>
-                        </div>
-                        <div>
-                            <p class="text-sm text-muted-foreground">Hatch Date</p>
-                            <p class="font-medium">{{ hatchDateFormatted }}</p>
-                        </div>
-                        <div>
-                            <p class="text-sm text-muted-foreground">Status</p>
-                            <PigeonStatusMenu :pigeon="pigeon" :label="pigeonLabel" />
-                            <p v-if="pigeon.status_since" class="mt-1 text-xs text-muted-foreground">
-                                since {{ formatDay(pigeon.status_since) }}
-                            </p>
-                        </div>
-                        <div v-if="pigeon.ring_number">
-                            <p class="text-sm text-muted-foreground">Ring Number</p>
-                            <p class="font-medium">{{ pigeon.ring_number }}</p>
-                        </div>
-                        <div v-if="pigeon.personal_number">
-                            <p class="text-sm text-muted-foreground">Personal Number</p>
-                            <p class="font-medium">{{ pigeon.personal_number }}</p>
-                        </div>
-                        <div v-if="pigeon.color">
-                            <p class="text-sm text-muted-foreground">Color</p>
-                            <p class="font-medium">{{ pigeon.color }}</p>
-                        </div>
-                        <div v-if="pigeon.bred_in_loft || pigeon.bred_by">
-                            <p class="text-sm text-muted-foreground">Bred by</p>
-                            <p class="font-medium">{{ pigeon.bred_in_loft ? 'Your loft' : pigeon.bred_by }}</p>
-                        </div>
-                    </CardContent>
-                </Card>
-
-                <!-- Parents -->
-                <Card>
-                    <CardHeader>
-                        <div class="flex flex-wrap items-center justify-between gap-2">
-                            <CardTitle>Parents</CardTitle>
-                            <GoldenPairBadge
-                                v-if="parentPair?.golden"
-                                :winners="parentPair.winner_count"
-                                :offspring="parentPair.offspring"
-                            />
-                        </div>
-                    </CardHeader>
-                    <CardContent class="space-y-6">
-                        <div v-for="parent in parents" :key="parent.key" class="space-y-2">
-                            <div class="flex flex-wrap items-center gap-2">
-                                <p class="text-sm font-semibold text-muted-foreground">{{ parent.title }}</p>
-                                <Badge v-if="!parent.linked" variant="outline" class="text-xs">External</Badge>
-                            </div>
-                            <Link v-if="parent.linked" :href="showRoute({ pigeon: parent.linked.id }).url" class="font-medium text-primary hover:underline">
-                                {{ parent.label }}
-                            </Link>
-                            <p v-else class="font-medium">{{ parent.label }}</p>
-                            <p v-if="parent.details" class="text-sm text-muted-foreground">{{ parent.details }}</p>
-                            <div v-if="parent.remarks" class="rounded-md bg-muted/50 p-3">
-                                <p class="text-xs font-medium text-muted-foreground">Remarks · shown on pedigree</p>
-                                <p class="mt-1 whitespace-pre-wrap text-sm">{{ parent.remarks }}</p>
-                            </div>
-                            <div v-if="parent.notes" class="rounded-md bg-muted/50 p-3">
-                                <p class="text-xs font-medium text-muted-foreground">Notes · private</p>
-                                <p class="mt-1 whitespace-pre-wrap text-sm">{{ parent.notes }}</p>
-                            </div>
-                            <div v-if="parent.recordNotes" class="rounded-md bg-muted/50 p-3">
-                                <p class="text-xs font-medium text-muted-foreground">Notes on this pigeon's record</p>
-                                <p class="mt-1 whitespace-pre-wrap text-sm">{{ parent.recordNotes }}</p>
-                            </div>
-                        </div>
-
-                        <p v-if="parents.length === 0" class="text-sm text-muted-foreground">No parent information available</p>
-
-                        <!-- Photos of relatives uploaded on this bird -->
-                        <div v-if="relativePhotos.length" class="space-y-2 border-t pt-4">
-                            <p class="text-sm font-semibold text-muted-foreground">Photos of relatives</p>
-                            <div class="grid grid-cols-3 gap-3">
-                                <a v-for="photo in relativePhotos" :key="photo.url" :href="photo.url" target="_blank" class="group block min-w-0">
-                                    <div class="aspect-square overflow-hidden rounded-md border bg-muted">
-                                        <img :src="photo.url" :alt="`${pigeonLabel} ${photo.title}`" loading="lazy" class="size-full object-cover transition-transform group-hover:scale-105" />
-                                    </div>
-                                    <p class="mt-1 truncate text-xs font-medium">{{ photo.title }}</p>
-                                    <p v-if="photo.hint" class="truncate text-xs text-muted-foreground">{{ photo.hint }}</p>
-                                    <p class="flex items-center gap-1 text-[11px]" :class="photo.public ? 'text-emerald-700 dark:text-emerald-400' : 'text-muted-foreground'">
-                                        <Eye v-if="photo.public" class="size-3 shrink-0" />
-                                        <Lock v-else class="size-3 shrink-0" />
-                                        {{ photo.public ? 'On pedigree' : 'Private' }}
-                                    </p>
-                                </a>
-                            </div>
-                        </div>
-                    </CardContent>
-                </Card>
-
-                <!-- Merits -->
+            <!-- Records: merits, status history, photos and certificates -->
+            <div
+                v-else
+                id="panel-records"
+                role="tabpanel"
+                aria-labelledby="tab-records"
+                class="flex flex-col gap-3"
+            >
                 <PigeonMerits
-                    class="lg:col-span-2"
                     :pigeon-id="pigeon.id"
                     :merits="pigeon.merits"
                     :merit-types="meritTypes"
@@ -392,165 +1015,250 @@ const childDetails = (child: Child) => {
                     :suggestions="meritSuggestions"
                 />
 
-                <!-- Offspring -->
-                <Card class="lg:col-span-2">
-                    <CardHeader>
-                        <div class="flex items-center justify-between gap-2">
-                            <div class="flex items-center gap-2">
-                                <CardTitle>Offspring</CardTitle>
-                                <Badge v-if="children.length > 0" variant="secondary">{{ children.length }}</Badge>
-                            </div>
+                <section
+                    aria-labelledby="history-title"
+                    class="flex flex-col gap-2 rounded-2xl border bg-card px-3.5 py-3"
+                >
+                    <h2 id="history-title" class="text-base font-bold">
+                        Status history
+                    </h2>
+                    <ol v-if="statusHistory.length" class="flex flex-col gap-2">
+                        <li
+                            v-for="change in statusHistory"
+                            :key="change.id"
+                            class="flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px]"
+                        >
+                            <b class="font-semibold">{{
+                                formatCheckDate(change.changed_at)
+                            }}</b>
+                            <span v-if="change.from_status"
+                                >{{
+                                    statusStyle(change.from_status).label
+                                }}
+                                →</span
+                            >
+                            <span
+                                class="rounded-full px-2 py-px text-[11px] font-semibold"
+                                :class="statusStyle(change.to_status).className"
+                                >{{ statusStyle(change.to_status).label }}</span
+                            >
                             <Link
-                                v-if="children.length > 0"
-                                :href="lineageIndex({ query: { pigeon: pigeon.id } }).url"
-                                class="text-sm text-primary hover:underline"
+                                v-if="change.loft_check"
+                                :href="
+                                    loftCheckShow({
+                                        loftCheck: change.loft_check.id,
+                                    }).url
+                                "
+                                class="text-xs text-muted-foreground hover:underline"
+                                >Loft check: {{ change.loft_check.label }}</Link
                             >
-                                Grandchildren & more
-                            </Link>
+                        </li>
+                    </ol>
+                    <p v-else class="text-[13px] text-muted-foreground">
+                        No status changes recorded.
+                    </p>
+                </section>
+
+                <section
+                    aria-labelledby="photos-title"
+                    class="flex flex-col gap-3 rounded-2xl border bg-card px-3.5 py-3"
+                >
+                    <div class="flex items-center justify-between">
+                        <h2 id="photos-title" class="text-base font-bold">
+                            Photos, certificates, relatives
+                        </h2>
+                        <Link
+                            :href="pigeonEdit(pigeon.id).url"
+                            class="text-[13px] font-semibold hover:underline"
+                            >Add</Link
+                        >
+                    </div>
+                    <p class="text-[13px] text-muted-foreground">
+                        {{ pigeon.photos.length }}
+                        {{ pigeon.photos.length === 1 ? 'photo' : 'photos' }} ·
+                        {{ certificates.length }}
+                        {{
+                            certificates.length === 1
+                                ? 'certificate'
+                                : 'certificates'
+                        }}
+                        · {{ relativePhotos.length }}
+                        {{
+                            relativePhotos.length === 1
+                                ? 'photo of a relative'
+                                : 'photos of relatives'
+                        }}
+                    </p>
+
+                    <div
+                        v-if="pigeon.photos.length"
+                        class="grid grid-cols-3 gap-2 sm:grid-cols-4"
+                    >
+                        <a
+                            v-for="(photo, index) in pigeon.photos"
+                            :key="photo"
+                            :href="photo"
+                            target="_blank"
+                            class="block overflow-hidden rounded-lg border bg-muted"
+                        >
+                            <!-- The whole photo, never cropped: birds are often shot upright or in the hand -->
+                            <img
+                                :src="photo"
+                                :alt="`${label} photo ${index + 1}`"
+                                loading="lazy"
+                                class="aspect-square w-full object-contain"
+                            />
+                        </a>
+                    </div>
+
+                    <div
+                        v-if="relativePhotos.length"
+                        class="flex flex-col gap-2"
+                    >
+                        <h3 class="text-sm font-semibold">Relatives</h3>
+                        <div class="grid grid-cols-3 gap-3 sm:grid-cols-4">
+                            <a
+                                v-for="photo in relativePhotos"
+                                :key="photo.url"
+                                :href="photo.url"
+                                target="_blank"
+                                class="group block min-w-0"
+                            >
+                                <div
+                                    class="aspect-square overflow-hidden rounded-md border bg-muted"
+                                >
+                                    <img
+                                        :src="photo.url"
+                                        :alt="`${label} ${photo.title}`"
+                                        loading="lazy"
+                                        class="size-full object-cover"
+                                    />
+                                </div>
+                                <p class="mt-1 truncate text-xs font-medium">
+                                    {{ photo.title }}
+                                </p>
+                                <p
+                                    v-if="photo.hint"
+                                    class="truncate text-xs text-muted-foreground"
+                                >
+                                    {{ photo.hint }}
+                                </p>
+                                <p
+                                    class="flex items-center gap-1 text-[11px]"
+                                    :class="
+                                        photo.public
+                                            ? 'text-emerald-700 dark:text-emerald-400'
+                                            : 'text-muted-foreground'
+                                    "
+                                >
+                                    <Eye
+                                        v-if="photo.public"
+                                        class="size-3 shrink-0"
+                                    />
+                                    <Lock v-else class="size-3 shrink-0" />
+                                    {{
+                                        photo.public ? 'On pedigree' : 'Private'
+                                    }}
+                                </p>
+                            </a>
                         </div>
-                    </CardHeader>
-                    <CardContent>
-                        <div v-if="children.length > 0" class="divide-y rounded-lg border">
+                    </div>
+
+                    <div v-if="certificates.length" class="flex flex-col gap-2">
+                        <h3 class="text-sm font-semibold">
+                            Certificates &amp; documents
+                        </h3>
+                        <div class="grid gap-3 sm:grid-cols-2">
                             <div
-                                v-for="child in children"
-                                :key="child.id"
-                                class="flex flex-col gap-2 p-3 sm:flex-row sm:items-center sm:justify-between"
+                                v-for="(image, index) in certificates"
+                                :key="image"
+                                class="flex flex-col gap-1"
                             >
-                                <div class="min-w-0 space-y-0.5">
-                                    <Link :href="showRoute({ pigeon: child.id }).url" class="font-medium text-primary hover:underline">
-                                        {{ childLabel(child) }}
-                                    </Link>
-                                    <p v-if="childDetails(child)" class="text-sm text-muted-foreground">{{ childDetails(child) }}</p>
-                                    <p v-if="child.mate" class="text-sm text-muted-foreground">
-                                        {{ child.mate.side === 'sire' ? 'Sire' : 'Dam' }}:
-                                        <Link v-if="child.mate.id" :href="showRoute({ pigeon: child.mate.id }).url" class="text-primary hover:underline">
-                                            {{ mateLabel(child.mate) }}
-                                        </Link>
-                                        <template v-else>{{ mateLabel(child.mate) }}</template>
-                                    </p>
-                                </div>
-                                <div class="flex shrink-0 flex-wrap items-center gap-2">
-                                    <Badge v-if="genderName(child.gender)" variant="outline">{{ genderName(child.gender) }}</Badge>
-                                    <span
-                                        :class="[statusStyle(child.status).className, 'inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium']"
-                                    >
-                                        {{ statusStyle(child.status).label }}
-                                    </span>
-                                </div>
-                            </div>
-                        </div>
-                        <p v-else class="text-sm text-muted-foreground">No offspring recorded for this pigeon</p>
-                    </CardContent>
-                </Card>
-
-                <!-- Additional Info -->
-                <Card v-if="pigeon.remarks || pigeon.notes" class="lg:col-span-2">
-                    <CardHeader>
-                        <CardTitle>Additional Information</CardTitle>
-                    </CardHeader>
-                    <CardContent class="space-y-4">
-                        <div v-if="pigeon.remarks">
-                            <p class="text-sm text-muted-foreground">Remarks · shown on pedigree</p>
-                            <p class="whitespace-pre-wrap">{{ pigeon.remarks }}</p>
-                        </div>
-                        <div v-if="pigeon.notes">
-                            <p class="text-sm text-muted-foreground">Notes · private</p>
-                            <p class="whitespace-pre-wrap">{{ pigeon.notes }}</p>
-                        </div>
-                    </CardContent>
-                </Card>
-
-                <!-- Status history -->
-                <Card v-if="statusHistory.length" class="lg:col-span-2">
-                    <CardHeader>
-                        <CardTitle>Status history</CardTitle>
-                    </CardHeader>
-                    <CardContent>
-                        <ol class="space-y-3">
-                            <li v-for="change in statusHistory" :key="change.id" class="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
-                                <span class="w-full text-muted-foreground sm:w-48">{{ formatCheckDate(change.changed_at) }}</span>
-                                <span
-                                    v-if="change.from_status"
-                                    :class="['inline-flex rounded-full px-2 py-0.5 text-xs font-medium', statusStyle(change.from_status).className]"
+                                <a
+                                    :href="image"
+                                    target="_blank"
+                                    class="block overflow-hidden rounded-lg border"
                                 >
-                                    {{ statusStyle(change.from_status).label }}
-                                </span>
-                                <span v-if="change.from_status" class="text-muted-foreground" aria-label="to">→</span>
-                                <span :class="['inline-flex rounded-full px-2 py-0.5 text-xs font-medium', statusStyle(change.to_status).className]">
-                                    {{ statusStyle(change.to_status).label }}
-                                </span>
-                                <Link
-                                    v-if="change.loft_check"
-                                    :href="loftCheckShow({ loftCheck: change.loft_check.id }).url"
-                                    class="text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
+                                    <img
+                                        :src="image"
+                                        :alt="`${label} certificate ${index + 1}`"
+                                        loading="lazy"
+                                        class="w-full object-contain"
+                                    />
+                                </a>
+                                <p
+                                    class="flex items-center gap-1 text-xs"
+                                    :class="
+                                        isPublic(image)
+                                            ? 'text-emerald-700 dark:text-emerald-400'
+                                            : 'text-muted-foreground'
+                                    "
                                 >
-                                    Loft check: {{ change.loft_check.label }}
-                                </Link>
-                            </li>
-                        </ol>
-                    </CardContent>
-                </Card>
-
-                <!-- Pedigree -->
-                <Card class="lg:col-span-2">
-                    <CardHeader>
-                        <div class="flex items-center justify-between gap-2">
-                            <CardTitle>Pedigree</CardTitle>
-                            <Badge v-if="pigeon.pedigree" :variant="pigeon.pedigree.visibility === 'private' ? 'secondary' : 'default'">
-                                {{ { public: 'Public', password: 'Password', private: 'Private' }[pigeon.pedigree.visibility] }}
-                            </Badge>
-                        </div>
-                    </CardHeader>
-                    <CardContent class="space-y-6">
-                        <div class="flex flex-col gap-3 rounded-lg border border-dashed p-4 sm:flex-row sm:items-center sm:justify-between">
-                            <div>
-                                <p class="font-medium">5-generation pedigree chart</p>
-                                <p class="text-sm text-muted-foreground">
-                                    <template v-if="$page.props.auth.premium">View it with a photo showcase of the bird and its ancestors, save it as an image or print it, and share it with a QR code.</template>
-                                    <template v-else>View it with a photo showcase of the bird and its ancestors and print it. With Premium, also save it as an image and share it with a QR code.</template>
-                                    <template v-if="pigeon.pedigree">No. <span class="font-mono">{{ pigeon.pedigree.serial }}</span></template>
+                                    <Eye
+                                        v-if="isPublic(image)"
+                                        class="size-3.5 shrink-0"
+                                    />
+                                    <Lock v-else class="size-3.5 shrink-0" />
+                                    {{
+                                        isPublic(image)
+                                            ? 'Shown on the pedigree'
+                                            : 'Private, only you see it'
+                                    }}
                                 </p>
                             </div>
-                            <div class="flex shrink-0 flex-wrap gap-2">
-                                <Link :href="editPedigree({ pigeon: pigeon.id }).url">
-                                    <Button variant="outline">
-                                        <Pencil class="mr-2 h-4 w-4" />
-                                        Edit Pedigree
-                                    </Button>
-                                </Link>
-                                <Link :href="pedigreeRoute({ pigeon: pigeon.id }).url">
-                                    <Button>
-                                        <Network class="mr-2 h-4 w-4" />
-                                        View Pedigree
-                                    </Button>
-                                </Link>
-                            </div>
                         </div>
-
-                        <!-- Certificates and documents (photos of relatives are under Parents) -->
-                        <div v-if="certificates.length > 0">
-                            <p class="text-sm font-medium text-muted-foreground">Certificates &amp; documents</p>
-                            <p class="mb-2 text-xs text-muted-foreground">
-                                On the
-                                <Link :href="edit({ pigeon: pigeon.id }).url" class="underline underline-offset-2">edit page</Link>,
-                                tick Show on pedigree to put one on the pedigree, or say who a photo of a relative shows.
-                            </p>
-                            <div class="grid gap-4 sm:grid-cols-2">
-                                <div v-for="(image, index) in certificates" :key="image" class="space-y-1">
-                                    <a :href="image" target="_blank" class="block overflow-hidden rounded-lg border">
-                                        <img :src="image" :alt="`${pigeonLabel} certificate ${index + 1}`" class="w-full object-contain transition-transform hover:scale-105" />
-                                    </a>
-                                    <p class="flex items-center gap-1 text-xs" :class="isPublic(image) ? 'text-emerald-700 dark:text-emerald-400' : 'text-muted-foreground'">
-                                        <Eye v-if="isPublic(image)" class="size-3.5 shrink-0" />
-                                        <Lock v-else class="size-3.5 shrink-0" />
-                                        {{ isPublic(image) ? 'Shown on the pedigree' : 'Private, only you see it' }}
-                                    </p>
-                                </div>
-                            </div>
-                        </div>
-                    </CardContent>
-                </Card>
+                    </div>
+                </section>
             </div>
         </div>
+
+        <!-- Delete: type the ring number to confirm -->
+        <Dialog v-model:open="showDelete">
+            <DialogContent class="sm:max-w-md">
+                <DialogHeader>
+                    <DialogTitle
+                        class="flex items-center gap-2 text-destructive"
+                    >
+                        <AlertTriangle class="size-5" />
+                        Delete {{ label }}?
+                    </DialogTitle>
+                    <DialogDescription class="text-left">
+                        This removes <strong>{{ deleteRing }}</strong> with its
+                        photos and records. It cannot be undone. To mark a bird
+                        that died or went missing, change its status instead.
+                    </DialogDescription>
+                </DialogHeader>
+                <form
+                    class="flex flex-col gap-2"
+                    @submit.prevent="confirmDelete"
+                >
+                    <label for="confirm-delete" class="text-sm font-medium"
+                        >Type {{ deleteRing }} to confirm</label
+                    >
+                    <input
+                        id="confirm-delete"
+                        v-model="deleteInput"
+                        autocomplete="off"
+                        class="h-11 rounded-lg border bg-background px-3 font-mono uppercase outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    />
+                    <DialogFooter class="mt-2 flex-col gap-2 sm:flex-row">
+                        <button
+                            type="button"
+                            class="h-11 rounded-lg border px-4 text-sm font-semibold hover:bg-accent"
+                            @click="showDelete = false"
+                        >
+                            Cancel
+                        </button>
+                        <button
+                            type="submit"
+                            class="h-11 rounded-lg bg-destructive px-4 text-sm font-bold text-white disabled:opacity-50"
+                            :disabled="!canDelete || deleting"
+                        >
+                            {{ deleting ? 'Deleting…' : 'Delete' }}
+                        </button>
+                    </DialogFooter>
+                </form>
+            </DialogContent>
+        </Dialog>
     </AppLayout>
 </template>

@@ -1,4 +1,4 @@
-import type { RaceRecord } from '@/types/lineage';
+import type { BirdSummary, RaceRecord } from '@/types/lineage';
 
 type Named = {
     name: string | null;
@@ -34,7 +34,25 @@ export const relationName = (generation: number) =>
             ? 'Great-grandchild'
             : `${generation - 2}× great-grandchild`;
 
-const ordinal = (n: number) => {
+/** The standard result title: "Kleine Dirk - 23-01187", "Unnamed - 23-01187", or the name alone when there is no ring. */
+export const birdTitle = (bird: Named) =>
+    [bird.name || 'Unnamed', bird.ring_number || bird.personal_number]
+        .filter(Boolean)
+        .join(' - ');
+
+/** Proven: a merit or a top-10 race result (LineageService::isProven). */
+export const isProven = (bird: BirdSummary) =>
+    bird.merit_score > 0 || (bird.results?.top10 ?? 0) > 0;
+
+/** Short generation name for chips: Children, Grandchildren, 3rd gen... */
+export const generationShort = (generation: number) =>
+    generation === 1
+        ? 'Children'
+        : generation === 2
+          ? 'Grandchildren'
+          : `${ordinal(generation)} gen`;
+
+export const ordinal = (n: number) => {
     const suffix =
         n % 100 >= 11 && n % 100 <= 13
             ? 'th'

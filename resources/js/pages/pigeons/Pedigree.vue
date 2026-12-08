@@ -6,10 +6,12 @@ import PedigreeExportActions from '@/components/pedigree/PedigreeExportActions.v
 import PedigreePhotos from '@/components/pedigree/PedigreePhotos.vue';
 import PedigreeSharingPanel from '@/components/pedigree/PedigreeSharingPanel.vue';
 import PedigreeViewer from '@/components/pedigree/PedigreeViewer.vue';
+import PedigreeWalk from '@/components/pedigree/PedigreeWalk.vue';
 import PremiumBadge from '@/components/PremiumBadge.vue';
 import { Button } from '@/components/ui/button';
 import AppLayout from '@/layouts/AppLayout.vue';
-import { pedigreeFilename } from '@/lib/pedigree';
+import { percent } from '@/lib/lineage';
+import { MAX_DEPTH, pedigreeFilename } from '@/lib/pedigree';
 import { GENERATED_AT, usePremium } from '@/lib/premium';
 import { index as billing } from '@/routes/billing';
 import { edit as editPedigreeDetails } from '@/routes/pedigree-details';
@@ -32,6 +34,7 @@ import type {
     PedigreeNode,
     PedigreeReportLinks,
     PedigreeSharing,
+    PedigreeVisibility,
 } from '@/types/pedigree';
 import { Head, Link } from '@inertiajs/vue3';
 import {
@@ -94,6 +97,78 @@ const chart = ref<InstanceType<typeof PedigreeChart> | null>(null);
 const filename = computed(() =>
     pedigreeFilename(props.pigeon.ring_number, props.meta.serial),
 );
+
+// Phones walk the pedigree a bird at a time; the full chart (still mounted, for Save image) opens on request
+const showChart = ref(false);
+
+const ancestorCount = computed(() => {
+    let known = 0;
+    let total = 0;
+    const count = (node: PedigreeNode | null, depth: number) => {
+        if (depth > MAX_DEPTH) return;
+        if (depth > 0) {
+            total++;
+            if (node) known++;
+        }
+        count(node?.sire ?? null, depth + 1);
+        count(node?.dam ?? null, depth + 1);
+    };
+    count(props.tree, 0);
+    return { known, total };
+});
+
+const VISIBILITY: Record<PedigreeVisibility, string> = {
+    private: 'Private',
+    password: 'With a password',
+    public: 'Public',
+};
+
+const summaryLine = computed(() =>
+    [
+        `${ancestorCount.value.known} of ${ancestorCount.value.total} ancestors`,
+        props.premium ? VISIBILITY[props.meta.visibility] : null,
+        `No. ${props.meta.serial}`,
+    ]
+        .filter(Boolean)
+        .join(' · '),
+);
+
+// What stands out, under the walk on a phone
+const highlights = computed(() => {
+    const rows: { label: string; value: string }[] = [];
+    const coi = props.meta.coi;
+    if (coi) {
+        rows.push({
+            label: 'Inbreeding (COI)',
+            value: `${percent(coi.coefficient)} · ${coi.assessment.label.toLowerCase()}`,
+        });
+        const top = coi.common_ancestors[0];
+        if (top)
+            rows.push({
+                label: 'In both lines',
+                value:
+                    [top.ring_number, top.name].filter(Boolean).join(' ') ||
+                    'Unknown',
+            });
+    }
+    const relative = props.meta.notable_relatives[0];
+    if (relative)
+        rows.push({
+            label: 'Notable relatives',
+            value: [
+                relative.name || relative.ring_number,
+                relative.merits[0]?.short,
+            ]
+                .filter(Boolean)
+                .join(' · '),
+        });
+    return rows;
+});
+
+const toSharing = () =>
+    document
+        .getElementById('pedigree-sharing')
+        ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 </script>
 
 <template>
@@ -103,14 +178,29 @@ const filename = computed(() =>
             <div
                 class="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between"
             >
-                <div>
-                    <h1 class="text-2xl font-bold sm:text-3xl">Pedigree</h1>
-                    <p class="text-muted-foreground">
-                        {{ pigeonLabel }} ·
-                        <span class="font-mono">{{ meta.serial }}</span>
-                    </p>
+                <div class="flex items-start justify-between gap-3">
+                    <div>
+                        <h1 class="text-2xl font-bold sm:text-3xl">Pedigree</h1>
+                        <p class="text-muted-foreground max-md:hidden">
+                            {{ pigeonLabel }} ·
+                            <span class="font-mono">{{ meta.serial }}</span>
+                        </p>
+                        <p class="text-[13px] text-muted-foreground md:hidden">
+                            {{ summaryLine }}
+                        </p>
+                    </div>
+                    <Link
+                        :href="editPedigree({ pigeon: pigeon.id }).url"
+                        class="flex h-11 shrink-0 items-center rounded-lg px-3.5 text-[15px] font-bold hover:bg-accent md:hidden"
+                    >
+                        Edit
+                    </Link>
                 </div>
-                <div class="flex flex-wrap gap-2">
+                <!-- On a phone these go with the full chart -->
+                <div
+                    class="flex flex-wrap gap-2"
+                    :class="{ 'max-md:hidden': !showChart }"
+                >
                     <Button variant="outline" as-child>
                         <Link :href="editPedigree({ pigeon: pigeon.id }).url">
                             <Pencil class="mr-2 h-4 w-4" />
@@ -150,8 +240,90 @@ const filename = computed(() =>
                 </div>
             </div>
 
+            <!-- Phones: walk the pedigree a bird at a time -->
+            <template v-if="!showChart">
+                <div class="flex flex-col gap-2.5 md:hidden">
+                    <PedigreeWalk
+                        :tree="tree"
+                        :root-label="pigeon.ring_number || pigeonLabel"
+                        :add-href="editPedigree({ pigeon: pigeon.id }).url"
+                        linkable
+                    />
+                    <section
+                        v-if="highlights.length"
+                        aria-labelledby="pedigree-highlights"
+                        class="flex flex-col gap-2 rounded-[14px] border bg-card px-3.5 py-3"
+                    >
+                        <h2
+                            id="pedigree-highlights"
+                            class="text-base font-bold"
+                        >
+                            From this pedigree
+                        </h2>
+                        <div
+                            v-for="row in highlights"
+                            :key="row.label"
+                            class="flex justify-between gap-3 border-t pt-2 text-sm first-of-type:border-t-0 first-of-type:pt-0"
+                        >
+                            <span class="shrink-0 text-muted-foreground">{{
+                                row.label
+                            }}</span>
+                            <b class="truncate text-right">{{ row.value }}</b>
+                        </div>
+                    </section>
+                </div>
+            </template>
+            <div class="grid grid-cols-3 gap-2 md:hidden">
+                <button
+                    type="button"
+                    class="h-12 rounded-[10px] border bg-card text-sm font-semibold hover:bg-accent"
+                    @click="showChart = !showChart"
+                >
+                    {{ showChart ? 'Walk view' : 'Full chart' }}
+                </button>
+                <a
+                    :href="printPedigree({ pigeon: pigeon.id }).url"
+                    target="_blank"
+                    rel="noopener"
+                    class="flex h-12 items-center justify-center rounded-[10px] border bg-card text-sm font-semibold hover:bg-accent"
+                >
+                    Print
+                </a>
+                <button
+                    type="button"
+                    class="h-12 rounded-[10px] bg-primary text-sm font-bold text-primary-foreground hover:bg-primary/90"
+                    @click="toSharing"
+                >
+                    Share
+                </button>
+            </div>
+
+            <!-- The pedigree, then the photos, certificates and notable relatives that go with it, then the Pairing
+                 Analysis of its parents and its Lineage. On wider screens it sits below the sharing panel (order);
+                 on a phone it opens from "Full chart". -->
+            <div
+                class="flex flex-col gap-2 md:order-1"
+                :class="{ 'max-md:hidden': !showChart }"
+            >
+                <PedigreeViewer>
+                    <PedigreeChart
+                        ref="chart"
+                        :tree="tree"
+                        :meta="meta"
+                        linkable
+                    />
+                </PedigreeViewer>
+                <p class="text-xs text-muted-foreground">
+                    Click a ring number to open that pigeon. Remarks appear on
+                    the pedigree; notes stay private. Use Edit pedigree to fill
+                    in missing ancestors.
+                </p>
+            </div>
+
             <PedigreeSharingPanel
                 v-if="premium"
+                id="pedigree-sharing"
+                class="scroll-mt-20"
                 :pigeon-id="pigeon.id"
                 :pigeon-label="pigeon.ring_number || pigeonLabel"
                 :share-url="meta.share_url"
@@ -161,7 +333,8 @@ const filename = computed(() =>
             <!-- Without Premium: what the pedigree is missing, in one place -->
             <div
                 v-else
-                class="flex flex-col gap-3 rounded-lg border border-amber-500/30 bg-amber-500/5 p-4 sm:flex-row sm:items-center sm:justify-between"
+                id="pedigree-sharing"
+                class="flex scroll-mt-20 flex-col gap-3 rounded-lg border border-amber-500/30 bg-amber-500/5 p-4 sm:flex-row sm:items-center sm:justify-between"
             >
                 <div class="flex items-start gap-3">
                     <QrCode
@@ -220,38 +393,30 @@ const filename = computed(() =>
                 </Button>
             </div>
 
-            <!-- The pedigree first, then the photos, certificates and notable relatives that go with it, then the
-                 Pairing Analysis of its parents and its Lineage -->
-            <PedigreeViewer>
-                <PedigreeChart ref="chart" :tree="tree" :meta="meta" linkable />
-            </PedigreeViewer>
-            <p class="text-xs text-muted-foreground">
-                Click a ring number to open that pigeon. Remarks appear on the
-                pedigree; notes stay private. Use Edit pedigree to fill in
-                missing ancestors.
-            </p>
+            <!-- After the chart on wider screens, as before -->
+            <div class="flex flex-col gap-4 sm:gap-6 md:order-1">
+                <PedigreePhotos
+                    :tree="tree"
+                    :photos="meta.photos"
+                    :relative-photos="meta.relative_photos"
+                    :documents="meta.documents"
+                    :add-photos-href="editPigeon({ pigeon: pigeon.id }).url"
+                />
 
-            <PedigreePhotos
-                :tree="tree"
-                :photos="meta.photos"
-                :relative-photos="meta.relative_photos"
-                :documents="meta.documents"
-                :add-photos-href="editPigeon({ pigeon: pigeon.id }).url"
-            />
+                <NotableRelatives
+                    :relatives="meta.notable_relatives"
+                    linkable
+                    :choose-href="`${editPedigree({ pigeon: pigeon.id }).url}#notable-relatives`"
+                />
 
-            <NotableRelatives
-                :relatives="meta.notable_relatives"
-                linkable
-                :choose-href="`${editPedigree({ pigeon: pigeon.id }).url}#notable-relatives`"
-            />
-
-            <PedigreeBreedingReport
-                :analysis="analysis"
-                :generations="generations"
-                :lineage="lineage"
-                :descendant-generations="descendantGenerations"
-                :links="ownerLinks"
-            />
+                <PedigreeBreedingReport
+                    :analysis="analysis"
+                    :generations="generations"
+                    :lineage="lineage"
+                    :descendant-generations="descendantGenerations"
+                    :links="ownerLinks"
+                />
+            </div>
         </div>
     </AppLayout>
 </template>

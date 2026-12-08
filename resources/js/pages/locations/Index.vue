@@ -1,19 +1,37 @@
 <script setup lang="ts">
+// The sections of the loft: how many cocks, hens and unsexed birds each holds. Open a section to see its birds,
+// tick some (in any section) and move them in one go.
+import InputError from '@/components/InputError.vue';
+import PigeonSearchResult from '@/components/PigeonSearchResult.vue';
+import {
+    Dialog,
+    DialogContent,
+    DialogDescription,
+    DialogTitle,
+} from '@/components/ui/dialog';
+import {
+    DropdownMenu,
+    DropdownMenuContent,
+    DropdownMenuItem,
+    DropdownMenuLabel,
+    DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import AppLayout from '@/layouts/AppLayout.vue';
-import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
-import { Textarea } from '@/components/ui/textarea';
-import { Badge } from '@/components/ui/badge';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { Checkbox } from '@/components/ui/checkbox';
-import { index as locationsIndex, show as locationsShow, store as locationsStore, update as locationsUpdate, destroy as locationsDestroy } from '@/routes/locations';
-import { useToast } from '@/composables/useToast';
-import { Head, Link, useForm, router } from '@inertiajs/vue3';
-import { ref } from 'vue';
-import { MapPin, Plus, Pencil, Trash2, Lock, ChevronRight, Egg } from 'lucide-vue-next';
-import { type BreadcrumbItem } from '@/types';
+import { statusStyle } from '@/lib/pigeon-status';
+import {
+    destroy as locationsDestroy,
+    index as locationsIndex,
+    show as locationsShow,
+    store as locationsStore,
+    update as locationsUpdate,
+} from '@/routes/locations';
+import { store as locationPigeonsStore } from '@/routes/locations/pigeons';
+import type { BreadcrumbItem } from '@/types';
+import type { PigeonSearchItem } from '@/types/pigeon-search';
+import { Head, Link, router, useForm } from '@inertiajs/vue3';
+import { ChevronDown, LoaderCircle, Pencil, Plus } from 'lucide-vue-next';
+import { computed, ref } from 'vue';
+import { toast } from 'vue-sonner';
 
 interface Location {
     id: number;
@@ -21,264 +39,504 @@ interface Location {
     type: 'manual' | 'olr';
     is_breeding: boolean;
     description: string | null;
-    race_organizer_id: number | null;
     pigeons_count: number;
     pairings_count: number;
     clutches_count: number;
+    active_pairs_count: number;
 }
+
+interface SectionCounts {
+    in_loft: number;
+    cocks: number;
+    hens: number;
+    unsexed: number;
+    statuses: Record<string, number>;
+}
+
+type Bird = PigeonSearchItem & { status: string };
 
 const props = defineProps<{
     locations: Location[];
+    // Birds in the loft per section id ("none": not in a section)
+    counts: Record<string, SectionCounts>;
+    birds?: Record<string, Bird[]>;
 }>();
 
 const breadcrumbs: BreadcrumbItem[] = [
     { title: 'Locations', href: locationsIndex().url },
 ];
 
-const { success, error } = useToast();
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
-const showCreate = ref(false);
-const showEdit = ref(false);
-const showDelete = ref(false);
-const selectedLocation = ref<Location | null>(null);
+const EMPTY: SectionCounts = {
+    in_loft: 0,
+    cocks: 0,
+    hens: 0,
+    unsexed: 0,
+    statuses: {},
+};
 
-const createForm = useForm({
-    name: '',
-    description: '',
-    is_breeding: false,
+const totalBirds = computed(() =>
+    Object.values(props.counts).reduce((sum, count) => sum + count.in_loft, 0),
+);
+
+// A line under the counts: what the section is for, or what its birds are doing
+const describe = (location: Location | null, counts: SectionCounts) => {
+    if (location?.type === 'olr')
+        return 'At the organizer’s loft · set by the race';
+    const parts: string[] = [];
+    if (location?.is_breeding && location.active_pairs_count)
+        parts.push(`${plural(location.active_pairs_count, 'pair')} together`);
+    const statuses = Object.entries(counts.statuses)
+        .slice(0, 2)
+        .map(
+            ([status, n]) => `${n} ${statusStyle(status).label.toLowerCase()}`,
+        );
+    parts.push(...statuses);
+    if (location?.description) parts.unshift(location.description);
+    return parts.join(' · ') || 'No birds here yet';
+};
+
+interface SectionCard {
+    key: string;
+    // Null for the birds not in any section
+    location: Location | null;
+    name: string;
+    counts: SectionCounts;
+    desc: string;
+}
+
+const sections = computed(() => {
+    const list: SectionCard[] = props.locations.map((location) => {
+        const counts = props.counts[String(location.id)] ?? EMPTY;
+        return {
+            key: String(location.id),
+            location,
+            name: location.name,
+            counts,
+            desc: describe(location, counts),
+        };
+    });
+    const loose = props.counts.none;
+    if (loose?.in_loft)
+        list.push({
+            key: 'none',
+            location: null,
+            name: 'Not in a section',
+            counts: loose,
+            desc: describe(null, loose),
+        });
+    return list;
 });
 
-const editForm = useForm({
-    name: '',
-    description: '',
-    is_breeding: false,
-});
+// ---- Open a section: its birds load the first time ----
 
-const openCreate = () => {
-    createForm.reset();
-    showCreate.value = true;
-};
+const open = ref<string | null>(null);
+const loading = ref(false);
 
-const submitCreate = () => {
-    createForm.post(locationsStore().url, {
-        preserveScroll: true,
-        onSuccess: () => {
-            createForm.reset();
-            showCreate.value = false;
-            success('Location created successfully!');
-        },
+// The birds aren't part of an ordinary page load, so they are fetched again after a change
+const loadBirds = () => {
+    if (loading.value) return;
+    router.reload({
+        only: ['birds'],
+        onStart: () => (loading.value = true),
+        onFinish: () => (loading.value = false),
     });
 };
 
-const openEdit = (loc: Location) => {
-    selectedLocation.value = loc;
-    editForm.name = loc.name;
-    editForm.description = loc.description ?? '';
-    editForm.is_breeding = loc.is_breeding;
-    showEdit.value = true;
+const toggle = (key: string) => {
+    open.value = open.value === key ? null : key;
+    if (open.value && !props.birds) loadBirds();
 };
 
-const submitEdit = () => {
-    if (!selectedLocation.value) return;
-    editForm.patch(locationsUpdate({ location: selectedLocation.value.id }).url, {
+const birdsOf = (key: string) => props.birds?.[key] ?? [];
+
+const SEX: Record<string, string> = { male: 'Cock', female: 'Hen' };
+
+// ---- Tick birds, then move them ----
+
+const selected = ref(new Set<number>());
+
+const toggleBird = (id: number) => {
+    if (selected.value.has(id)) selected.value.delete(id);
+    else selected.value.add(id);
+};
+
+const moving = ref(false);
+
+const moveTo = (location: Location) => {
+    const ids = [...selected.value];
+    router.post(
+        locationPigeonsStore({ location: location.id }).url,
+        { pigeon_ids: ids },
+        {
+            preserveScroll: true,
+            onStart: () => (moving.value = true),
+            onFinish: () => (moving.value = false),
+            onSuccess: () => {
+                selected.value = new Set();
+                toast.success(
+                    `${plural(ids.length, 'bird')} moved to ${location.name}`,
+                );
+                if (open.value) loadBirds();
+            },
+            onError: (errors) =>
+                toast.error(
+                    errors.pigeon_ids ?? 'That didn’t save. Try again.',
+                ),
+        },
+    );
+};
+
+// Sections birds can be moved to (one-loft races are set by the race)
+const targets = computed(() =>
+    props.locations.filter((location) => location.type === 'manual'),
+);
+
+// ---- New section, edit, delete ----
+
+const FIELD =
+    'h-12 w-full rounded-xl border bg-background px-3 text-base font-normal outline-none focus-visible:ring-2 focus-visible:ring-ring';
+const SHEET =
+    'top-auto bottom-0 flex max-h-[92dvh] translate-y-0 flex-col gap-4 overflow-y-auto rounded-b-none p-4 sm:top-[12vh] sm:bottom-auto sm:max-w-md sm:rounded-lg';
+
+const editing = ref<Location | null>(null);
+const formOpen = ref(false);
+const form = useForm({ name: '', description: '', is_breeding: false });
+
+const openNew = () => {
+    editing.value = null;
+    form.reset();
+    form.clearErrors();
+    formOpen.value = true;
+};
+
+const openEdit = (location: Location) => {
+    editing.value = location;
+    form.clearErrors();
+    form.name = location.name;
+    form.description = location.description ?? '';
+    form.is_breeding = location.is_breeding;
+    formOpen.value = true;
+};
+
+const submit = () => {
+    const options = {
         preserveScroll: true,
         onSuccess: () => {
-            editForm.reset();
-            showEdit.value = false;
-            selectedLocation.value = null;
-            success('Location updated successfully!');
+            formOpen.value = false;
+            toast.success(editing.value ? 'Section saved' : 'Section added');
+            if (open.value) loadBirds();
         },
-    });
+    };
+    if (editing.value)
+        form.patch(locationsUpdate(editing.value.id).url, options);
+    else form.post(locationsStore().url, options);
 };
 
-const openDelete = (loc: Location) => {
-    selectedLocation.value = loc;
-    showDelete.value = true;
-};
+const inUse = (location: Location) =>
+    location.pigeons_count + location.pairings_count + location.clutches_count >
+    0;
 
-const confirmDelete = () => {
-    if (!selectedLocation.value) return;
-    router.delete(locationsDestroy({ location: selectedLocation.value.id }).url, {
+const deleting = ref(false);
+
+const destroy = () => {
+    if (!editing.value) return;
+    router.delete(locationsDestroy(editing.value.id).url, {
         preserveScroll: true,
+        onStart: () => (deleting.value = true),
+        onFinish: () => (deleting.value = false),
         onSuccess: () => {
-            showDelete.value = false;
-            selectedLocation.value = null;
-            success('Location deleted successfully!');
+            formOpen.value = false;
+            toast.success('Section deleted');
         },
-        onError: (errors) => {
-            showDelete.value = false;
-            error(errors.location ?? 'Failed to delete location.');
-        },
+        onError: (errors) =>
+            toast.error(errors.location ?? 'That section can’t be deleted.'),
     });
 };
-
-const isInUse = (loc: Location) => loc.pigeons_count + loc.pairings_count + loc.clutches_count > 0;
 </script>
 
 <template>
     <Head title="Locations" />
 
     <AppLayout :breadcrumbs="breadcrumbs">
-        <div class="flex h-full flex-1 flex-col gap-4 p-4 sm:gap-6 sm:p-6">
-            <div class="max-w-4xl mx-auto w-full space-y-6">
-                <!-- Header -->
-                <div class="flex items-center justify-between">
-                    <div>
-                        <h1 class="text-3xl font-bold tracking-tight">Locations</h1>
-                        <p class="text-muted-foreground mt-1">Manage loft locations for your pigeons</p>
-                    </div>
-                    <Button @click="openCreate">
-                        <Plus class="h-4 w-4 mr-2" />
-                        Add Location
-                    </Button>
+        <div
+            class="mx-auto flex w-full max-w-3xl flex-col gap-2.5 px-3 pt-4 md:px-4 md:pt-6"
+            :class="selected.size ? 'pb-28' : 'pb-8'"
+        >
+            <div class="flex items-center justify-between gap-3 px-1.5 pb-1">
+                <div class="flex flex-col">
+                    <h1 class="text-[26px] leading-8 font-bold">Locations</h1>
+                    <span class="text-[13px] text-muted-foreground"
+                        >{{ plural(locations.length, 'section') }} ·
+                        {{ plural(totalBirds, 'bird') }} in the loft</span
+                    >
                 </div>
-
-                <!-- Location list -->
-                <div v-if="locations.length === 0" class="flex flex-col items-center justify-center py-16 text-center">
-                    <MapPin class="h-12 w-12 text-muted-foreground/40 mb-4" />
-                    <h3 class="text-lg font-medium text-muted-foreground">No locations yet</h3>
-                    <p class="text-sm text-muted-foreground mt-1 mb-4">Create your first loft location to assign to pigeons.</p>
-                    <Button @click="openCreate">
-                        <Plus class="h-4 w-4 mr-2" />
-                        Add Location
-                    </Button>
-                </div>
-
-                <div v-else class="grid gap-3 sm:grid-cols-2">
-                    <Card v-for="loc in locations" :key="loc.id">
-                        <CardHeader class="pb-2">
-                            <div class="flex items-start justify-between gap-2">
-                                <Link :href="locationsShow({ location: loc.id }).url" class="flex min-w-0 items-center gap-2 hover:underline underline-offset-2">
-                                    <MapPin class="h-4 w-4 shrink-0 text-muted-foreground" />
-                                    <CardTitle class="truncate text-base">{{ loc.name }}</CardTitle>
-                                </Link>
-                                <div class="flex items-center gap-1">
-                                    <Badge v-if="loc.type === 'olr'" variant="secondary" class="text-xs">OLR</Badge>
-                                    <Badge v-if="loc.is_breeding" variant="secondary" class="gap-1 text-xs">
-                                        <Egg class="h-3 w-3" />
-                                        Breeding
-                                    </Badge>
-                                    <Button
-                                        v-if="loc.type === 'manual'"
-                                        size="icon"
-                                        variant="ghost"
-                                        class="h-7 w-7"
-                                        @click="openEdit(loc)"
-                                    >
-                                        <Pencil class="h-3.5 w-3.5" />
-                                    </Button>
-                                    <Button
-                                        size="icon"
-                                        variant="ghost"
-                                        class="h-7 w-7 text-destructive hover:text-destructive"
-                                        :disabled="isInUse(loc)"
-                                        @click="openDelete(loc)"
-                                    >
-                                        <Lock v-if="isInUse(loc)" class="h-3.5 w-3.5" />
-                                        <Trash2 v-else class="h-3.5 w-3.5" />
-                                    </Button>
-                                </div>
-                            </div>
-                        </CardHeader>
-                        <CardContent>
-                            <p v-if="loc.description" class="text-sm text-muted-foreground mb-2">{{ loc.description }}</p>
-                            <div class="flex items-center justify-between gap-3">
-                                <div class="flex gap-3 text-xs text-muted-foreground">
-                                    <span>{{ loc.pigeons_count }} pigeon{{ loc.pigeons_count !== 1 ? 's' : '' }}</span>
-                                    <span>{{ loc.pairings_count }} pairing{{ loc.pairings_count !== 1 ? 's' : '' }}</span>
-                                </div>
-                                <Button asChild size="sm" variant="outline" class="h-7 px-2 text-xs">
-                                    <Link :href="locationsShow({ location: loc.id }).url">
-                                        Manage pigeons
-                                        <ChevronRight class="ml-1 h-3.5 w-3.5" />
-                                    </Link>
-                                </Button>
-                            </div>
-                            <p v-if="isInUse(loc)" class="text-xs text-amber-600 dark:text-amber-400 mt-1">In use — reassign pigeons before deleting</p>
-                        </CardContent>
-                    </Card>
-                </div>
+                <button
+                    type="button"
+                    class="flex h-11 items-center gap-1.5 rounded-[10px] border bg-card px-3.5 text-sm font-bold hover:bg-accent"
+                    @click="openNew"
+                >
+                    <Plus class="size-4" aria-hidden="true" />
+                    New section
+                </button>
             </div>
+
+            <div
+                v-if="!sections.length"
+                class="flex flex-col items-center gap-2 rounded-2xl border border-dashed px-4 py-12 text-center"
+            >
+                <p class="text-[15px] font-semibold">No sections yet</p>
+                <p class="max-w-sm text-sm text-muted-foreground">
+                    Add the lofts or sections you keep birds in (race loft,
+                    breeding loft, youngsters) to count and move them by
+                    section.
+                </p>
+            </div>
+
+            <article
+                v-for="section in sections"
+                :key="section.key"
+                class="overflow-hidden rounded-2xl border bg-card"
+                :class="{ 'border-foreground/70': open === section.key }"
+            >
+                <button
+                    type="button"
+                    class="flex w-full flex-col gap-2 px-3.5 py-3 text-left"
+                    :aria-expanded="open === section.key"
+                    @click="toggle(section.key)"
+                >
+                    <span class="flex items-center gap-2">
+                        <b class="flex-1 text-base">{{ section.name }}</b>
+                        <span
+                            v-if="section.location?.is_breeding"
+                            class="rounded-md bg-pink-100 px-1.5 py-0.5 text-[11px] font-bold text-pink-700 dark:bg-pink-500/15 dark:text-pink-300"
+                            >BREEDING</span
+                        >
+                        <span
+                            v-if="section.location?.type === 'olr'"
+                            class="rounded-md bg-sky-100 px-1.5 py-0.5 text-[11px] font-bold text-sky-800 dark:bg-sky-500/15 dark:text-sky-300"
+                            >OLR</span
+                        >
+                        <ChevronDown
+                            class="size-4.5 text-muted-foreground transition-transform"
+                            :class="{ 'rotate-180': open === section.key }"
+                            aria-hidden="true"
+                        />
+                    </span>
+                    <span class="grid grid-cols-3 gap-1.5">
+                        <span class="flex flex-col">
+                            <b class="text-xl">{{ section.counts.cocks }}</b>
+                            <span class="text-xs text-muted-foreground"
+                                >cocks</span
+                            >
+                        </span>
+                        <span class="flex flex-col">
+                            <b class="text-xl">{{ section.counts.hens }}</b>
+                            <span class="text-xs text-muted-foreground"
+                                >hens</span
+                            >
+                        </span>
+                        <span class="flex flex-col">
+                            <b class="text-xl">{{ section.counts.unsexed }}</b>
+                            <span class="text-xs text-muted-foreground"
+                                >not sexed</span
+                            >
+                        </span>
+                    </span>
+                    <span class="text-xs text-muted-foreground">{{
+                        section.desc
+                    }}</span>
+                </button>
+
+                <div v-if="open === section.key" class="border-t">
+                    <div
+                        v-if="loading && !birds"
+                        class="flex items-center justify-center gap-2 py-6 text-sm text-muted-foreground"
+                    >
+                        <LoaderCircle
+                            class="size-4 animate-spin"
+                            aria-hidden="true"
+                        />
+                        Loading the birds…
+                    </div>
+                    <p
+                        v-else-if="!birdsOf(section.key).length"
+                        class="px-3.5 py-5 text-center text-sm text-muted-foreground"
+                    >
+                        No birds in the loft here.
+                    </p>
+                    <label
+                        v-for="bird in birdsOf(section.key)"
+                        :key="bird.id"
+                        class="flex cursor-pointer items-start gap-3 border-t px-3.5 py-2.5 first:border-t-0 hover:bg-accent/50"
+                    >
+                        <input
+                            type="checkbox"
+                            class="mt-0.5 size-5.5 flex-none accent-[var(--color-navy)]"
+                            :checked="selected.has(bird.id)"
+                            :aria-label="`Select ${bird.ring_number || bird.name || 'this bird'}`"
+                            @change="toggleBird(bird.id)"
+                        />
+                        <PigeonSearchResult
+                            :pigeon="bird"
+                            class="min-w-0 flex-1"
+                        >
+                            <template #aside>
+                                <span
+                                    v-if="SEX[bird.gender ?? '']"
+                                    class="rounded-[5px] bg-muted px-1.5 py-px text-[11px] font-semibold"
+                                    >{{ SEX[bird.gender ?? ''] }}</span
+                                >
+                            </template>
+                        </PigeonSearchResult>
+                    </label>
+                    <div
+                        v-if="section.location"
+                        class="grid grid-cols-2 gap-2 border-t px-3.5 pt-2.5 pb-3.5"
+                    >
+                        <Link
+                            :href="locationsShow(section.location.id).url"
+                            class="flex h-11 items-center justify-center rounded-[10px] border text-sm font-semibold hover:bg-accent"
+                            >Add birds here</Link
+                        >
+                        <button
+                            v-if="section.location.type === 'manual'"
+                            type="button"
+                            class="flex h-11 items-center justify-center gap-1.5 rounded-[10px] border text-sm font-semibold hover:bg-accent"
+                            @click="openEdit(section.location)"
+                        >
+                            <Pencil class="size-3.5" aria-hidden="true" />
+                            Edit section
+                        </button>
+                        <Link
+                            v-else
+                            :href="locationsShow(section.location.id).url"
+                            class="flex h-11 items-center justify-center rounded-[10px] border text-sm font-semibold hover:bg-accent"
+                            >All
+                            {{ section.location.pigeons_count }} birds</Link
+                        >
+                    </div>
+                </div>
+            </article>
         </div>
 
-        <!-- Create dialog -->
-        <Dialog v-model:open="showCreate">
-            <DialogContent class="sm:max-w-md">
-                <DialogHeader>
-                    <DialogTitle>Add Location</DialogTitle>
-                    <DialogDescription>Create a new loft location for your pigeons.</DialogDescription>
-                </DialogHeader>
-                <form @submit.prevent="submitCreate" class="space-y-4">
-                    <div class="space-y-2">
-                        <Label for="create-name">Name *</Label>
-                        <Input id="create-name" v-model="createForm.name" placeholder="e.g. Breeding Section/Loft" autofocus />
-                        <p v-if="createForm.errors.name" class="text-sm text-destructive">{{ createForm.errors.name }}</p>
-                    </div>
-                    <div class="space-y-2">
-                        <Label for="create-desc">Description (optional)</Label>
-                        <Textarea id="create-desc" v-model="createForm.description" placeholder="Additional notes about this location..." rows="2" />
-                    </div>
-                    <div class="flex items-start gap-3">
-                        <Checkbox id="create-breeding" v-model="createForm.is_breeding" class="mt-0.5" />
-                        <div class="space-y-1">
-                            <Label for="create-breeding" class="cursor-pointer">Breeding location</Label>
-                            <p class="text-xs text-muted-foreground">Gets its own tab on the Breeding page. Pairs created there are moved here.</p>
-                        </div>
-                    </div>
-                    <DialogFooter>
-                        <Button type="button" variant="outline" @click="showCreate = false">Cancel</Button>
-                        <Button type="submit" :disabled="createForm.processing">Create</Button>
-                    </DialogFooter>
-                </form>
-            </DialogContent>
-        </Dialog>
+        <!-- Ticked birds: move them -->
+        <div
+            v-if="selected.size"
+            class="fixed inset-x-3 bottom-[calc(4.75rem+env(safe-area-inset-bottom))] z-30 mx-auto flex max-w-3xl items-center gap-2.5 rounded-2xl bg-navy py-2.5 pr-2.5 pl-4 text-white shadow-[0_8px_20px_rgba(20,36,58,0.3)] md:bottom-4"
+        >
+            <span class="flex-1 text-sm font-bold"
+                >{{ plural(selected.size, 'bird') }} selected</span
+            >
+            <button
+                type="button"
+                class="h-11 rounded-[10px] border border-white/25 px-3 text-sm font-semibold hover:bg-white/10"
+                @click="selected = new Set()"
+            >
+                Clear
+            </button>
+            <DropdownMenu>
+                <DropdownMenuTrigger
+                    class="flex h-11 items-center gap-1.5 rounded-[10px] bg-gold px-3.5 text-sm font-bold text-navy disabled:opacity-60"
+                    :disabled="moving || !targets.length"
+                >
+                    <LoaderCircle
+                        v-if="moving"
+                        class="size-4 animate-spin"
+                        aria-hidden="true"
+                    />
+                    Move to…
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" class="w-56">
+                    <DropdownMenuLabel>Move to</DropdownMenuLabel>
+                    <DropdownMenuItem
+                        v-for="location in targets"
+                        :key="location.id"
+                        @select="moveTo(location)"
+                    >
+                        {{ location.name }}
+                    </DropdownMenuItem>
+                </DropdownMenuContent>
+            </DropdownMenu>
+        </div>
 
-        <!-- Edit dialog -->
-        <Dialog v-model:open="showEdit">
-            <DialogContent class="sm:max-w-md">
-                <DialogHeader>
-                    <DialogTitle>Edit Location</DialogTitle>
-                    <DialogDescription>Update this location's name, description or breeding use.</DialogDescription>
-                </DialogHeader>
-                <form @submit.prevent="submitEdit" class="space-y-4">
-                    <div class="space-y-2">
-                        <Label for="edit-name">Name *</Label>
-                        <Input id="edit-name" v-model="editForm.name" autofocus />
-                        <p v-if="editForm.errors.name" class="text-sm text-destructive">{{ editForm.errors.name }}</p>
-                    </div>
-                    <div class="space-y-2">
-                        <Label for="edit-desc">Description (optional)</Label>
-                        <Textarea id="edit-desc" v-model="editForm.description" rows="2" />
-                    </div>
-                    <div class="flex items-start gap-3">
-                        <Checkbox id="edit-breeding" v-model="editForm.is_breeding" class="mt-0.5" />
-                        <div class="space-y-1">
-                            <Label for="edit-breeding" class="cursor-pointer">Breeding location</Label>
-                            <p class="text-xs text-muted-foreground">Gets its own tab on the Breeding page. Pairs created there are moved here.</p>
-                        </div>
-                    </div>
-                    <DialogFooter>
-                        <Button type="button" variant="outline" @click="showEdit = false">Cancel</Button>
-                        <Button type="submit" :disabled="editForm.processing">Save</Button>
-                    </DialogFooter>
+        <!-- New section / edit -->
+        <Dialog v-model:open="formOpen">
+            <DialogContent :class="SHEET">
+                <div class="pr-8">
+                    <DialogTitle>{{
+                        editing ? `Edit ${editing.name}` : 'New section'
+                    }}</DialogTitle>
+                    <DialogDescription
+                        >A loft or section you keep birds in.</DialogDescription
+                    >
+                </div>
+                <form class="flex flex-col gap-3" @submit.prevent="submit">
+                    <label class="flex flex-col gap-1.5 text-sm font-semibold">
+                        Name
+                        <input
+                            v-model="form.name"
+                            required
+                            autocomplete="off"
+                            placeholder="e.g. Race loft, Youngster loft"
+                            :class="FIELD"
+                        />
+                        <InputError :message="form.errors.name" />
+                    </label>
+                    <label class="flex flex-col gap-1.5 text-sm font-semibold">
+                        <span
+                            >Description
+                            <span class="font-normal text-muted-foreground"
+                                >(optional)</span
+                            ></span
+                        >
+                        <textarea
+                            v-model="form.description"
+                            rows="2"
+                            class="w-full rounded-xl border bg-background px-3 py-2 text-base font-normal outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        />
+                    </label>
+                    <label class="flex items-start gap-2.5 text-sm">
+                        <input
+                            v-model="form.is_breeding"
+                            type="checkbox"
+                            class="mt-0.5 size-4.5 rounded border-input"
+                        />
+                        <span class="flex flex-col gap-0.5">
+                            <b>Breeding section</b>
+                            <span class="text-xs text-muted-foreground"
+                                >Gets its own tab on the breeding board. Pairs
+                                put together there move here.</span
+                            >
+                        </span>
+                    </label>
+                    <button
+                        type="submit"
+                        class="h-12 rounded-xl bg-primary text-[15px] font-bold text-primary-foreground hover:bg-primary/90 disabled:opacity-60"
+                        :disabled="form.processing"
+                    >
+                        {{ editing ? 'Save section' : 'Add section' }}
+                    </button>
+                    <template v-if="editing">
+                        <button
+                            v-if="!inUse(editing)"
+                            type="button"
+                            class="h-10 text-sm font-semibold text-destructive hover:underline disabled:opacity-60"
+                            :disabled="deleting"
+                            @click="destroy"
+                        >
+                            Delete this section
+                        </button>
+                        <p
+                            v-else
+                            class="text-center text-xs text-muted-foreground"
+                        >
+                            Birds, pairs or clutches are still recorded here, so
+                            it can’t be deleted. Move them first.
+                        </p>
+                    </template>
                 </form>
-            </DialogContent>
-        </Dialog>
-
-        <!-- Delete confirm dialog -->
-        <Dialog v-model:open="showDelete">
-            <DialogContent class="sm:max-w-md">
-                <DialogHeader>
-                    <DialogTitle>Delete Location</DialogTitle>
-                    <DialogDescription>
-                        Are you sure you want to delete <strong>{{ selectedLocation?.name }}</strong>?
-                        This cannot be undone.
-                    </DialogDescription>
-                </DialogHeader>
-                <DialogFooter>
-                    <Button variant="outline" @click="showDelete = false">Cancel</Button>
-                    <Button variant="destructive" @click="confirmDelete">Delete</Button>
-                </DialogFooter>
             </DialogContent>
         </Dialog>
     </AppLayout>

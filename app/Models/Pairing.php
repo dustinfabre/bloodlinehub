@@ -7,6 +7,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasManyThrough;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 
 class Pairing extends Model
 {
@@ -67,6 +68,28 @@ class Pairing extends Model
     public function clutches(): HasMany
     {
         return $this->hasMany(Clutch::class);
+    }
+
+    /**
+     * The pair's most recent clutch: where its nest is now (see NestStage).
+     */
+    public function latestClutch(): HasOne
+    {
+        return $this->hasOne(Clutch::class)->latestOfMany();
+    }
+
+    /**
+     * "Pair 7", or "26-01187 × 25-02210" when the pair has no name.
+     */
+    public function displayName(): string
+    {
+        if ($this->pair_name) {
+            return $this->pair_name;
+        }
+
+        $label = fn (?Pigeon $bird) => $bird ? ($bird->ring_number ?: $bird->name ?: 'Unknown') : 'Unknown';
+
+        return $label($this->sire).' × '.$label($this->dam);
     }
 
     /**

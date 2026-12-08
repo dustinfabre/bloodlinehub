@@ -55,12 +55,15 @@ class LoftCheckController extends Controller
         $user = $request->user();
         $scope = LoftCheckScope::fromInput($user, $request->query());
 
-        // The last count of this same group, to compare with
-        $lastCheck = LoftCheck::where('user_id', $user->id)
+        // The last counts of this same group, to compare with
+        $earlierChecks = LoftCheck::where('user_id', $user->id)
             ->latest('id')
             ->limit(50)
             ->get()
-            ->first(fn (LoftCheck $check) => $check->scope == $scope->toArray());
+            ->filter(fn (LoftCheck $check) => $check->scope == $scope->toArray())
+            ->take(3)
+            ->values();
+        $lastCheck = $earlierChecks->first();
 
         return Inertia::render('loft-checks/Create', [
             'scope' => $scope->toArray(),
@@ -78,6 +81,7 @@ class LoftCheckController extends Controller
                 'status_since' => $pigeon->statusSince()?->toIso8601String(),
             ])->values(),
             'lastCheck' => $lastCheck ? $this->summary($lastCheck) : null,
+            'earlierChecks' => $earlierChecks->map(fn (LoftCheck $check) => $this->summary($check)),
         ]);
     }
 

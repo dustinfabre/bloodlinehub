@@ -1,8 +1,7 @@
 <script setup lang="ts">
 import MeritBadge from '@/components/MeritBadge.vue';
-import { Badge } from '@/components/ui/badge';
 import {
-    birdLabel,
+    birdTitle,
     genderName,
     raceRecordText,
     statusStyles,
@@ -13,13 +12,14 @@ import { Link } from '@inertiajs/vue3';
 import { Flag } from 'lucide-vue-next';
 import { computed } from 'vue';
 
+// One bird in a lineage list, in the standard result format: "name - ring" with its sex, then bloodline • color.
+// The default slot adds lines underneath (its mate, the line it descends by); the aside slot is the value on the
+// right ("50%" / "of his blood"). Loft birds link to their page from the whole row.
 const props = defineProps<{ bird: BirdSummary }>();
 
 const details = computed(() =>
     [
-        props.bird.name ? props.bird.ring_number : null,
-        props.bird.color,
-        props.bird.bloodline,
+        [props.bird.bloodline, props.bird.color].filter(Boolean).join(' • '),
         props.bird.hatch_date ? props.bird.hatch_date.slice(0, 4) : null,
     ]
         .filter(Boolean)
@@ -27,71 +27,79 @@ const details = computed(() =>
 );
 
 const record = computed(() => raceRecordText(props.bird.results));
+
+// Racing and stock are the everyday statuses; only the others are worth a chip in a family list
 const status = computed(() =>
-    props.bird.status ? statusStyles[props.bird.status] : null,
+    props.bird.status && !['racing', 'stock'].includes(props.bird.status)
+        ? statusStyles[props.bird.status]
+        : null,
 );
 </script>
 
 <template>
-    <!-- Lay out by the row's own width so it also fits narrow side columns -->
-    <div class="@container">
-        <div
-            class="flex flex-col gap-2 p-3 @md:flex-row @md:items-start @md:justify-between"
-        >
-            <div class="min-w-0 space-y-1">
-                <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
-                    <Link
-                        v-if="bird.id"
-                        :href="showPigeon({ pigeon: bird.id }).url"
-                        class="truncate font-medium text-primary hover:underline"
-                    >
-                        {{ birdLabel(bird) }}
-                    </Link>
-                    <span v-else class="truncate font-medium">{{
-                        birdLabel(bird)
-                    }}</span>
-                    <Badge
-                        v-if="bird.external"
-                        variant="outline"
-                        class="text-[10px]"
-                        >Not in loft</Badge
-                    >
-                    <MeritBadge
-                        v-for="(merit, index) in bird.merits"
-                        :key="`${merit.type}-${index}`"
-                        :merit="merit"
-                    />
-                </div>
-                <p
-                    v-if="details"
-                    class="truncate text-sm text-muted-foreground"
+    <div class="relative flex items-start gap-2.5 px-3 py-2.5">
+        <div class="flex min-w-0 flex-1 flex-col gap-0.5">
+            <div class="flex min-w-0 items-center gap-1.5">
+                <Link
+                    v-if="bird.id"
+                    :href="showPigeon({ pigeon: bird.id }).url"
+                    class="truncate text-sm font-semibold after:absolute after:inset-0 hover:underline"
                 >
-                    {{ details }}
-                </p>
-                <p
-                    v-if="record"
-                    class="flex items-center gap-1 text-sm text-muted-foreground"
+                    {{ birdTitle(bird) }}
+                </Link>
+                <span v-else class="truncate text-sm font-semibold">{{
+                    birdTitle(bird)
+                }}</span>
+                <span
+                    v-if="genderName(bird.gender)"
+                    class="shrink-0 rounded-[5px] bg-muted px-1.5 py-px text-[11px] font-semibold text-muted-foreground"
+                    >{{ genderName(bird.gender) }}</span
                 >
-                    <Flag class="size-3.5 shrink-0" aria-hidden="true" />
-                    {{ record }}
-                </p>
-                <slot />
-            </div>
-            <div class="flex shrink-0 flex-wrap items-center gap-2">
-                <slot name="aside" />
-                <Badge v-if="genderName(bird.gender)" variant="outline">{{
-                    genderName(bird.gender)
-                }}</Badge>
+                <span
+                    v-if="bird.external"
+                    class="shrink-0 rounded-[5px] border px-1.5 py-px text-[11px] font-semibold text-muted-foreground"
+                    >Not in loft</span
+                >
                 <span
                     v-if="status"
-                    :class="[
-                        status.className,
-                        'inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium',
-                    ]"
+                    class="shrink-0 rounded-[5px] px-1.5 py-px text-[11px] font-semibold"
+                    :class="status.className"
+                    >{{ status.label }}</span
                 >
-                    {{ status.label }}
-                </span>
             </div>
+            <p v-if="details" class="truncate text-xs text-muted-foreground">
+                {{ details }}
+            </p>
+            <p
+                v-if="record"
+                class="flex items-center gap-1 text-xs text-muted-foreground"
+            >
+                <Flag class="size-3 shrink-0" aria-hidden="true" />
+                {{ record }}
+            </p>
+            <!-- Above the row link, so its own links and merit titles work -->
+            <div
+                v-if="bird.merits.length"
+                class="relative z-[1] flex flex-wrap gap-1 pt-0.5"
+            >
+                <MeritBadge
+                    v-for="(merit, index) in bird.merits"
+                    :key="`${merit.type}-${index}`"
+                    :merit="merit"
+                />
+            </div>
+            <div
+                v-if="$slots.default"
+                class="relative z-[1] text-xs text-muted-foreground"
+            >
+                <slot />
+            </div>
+        </div>
+        <div
+            v-if="$slots.aside"
+            class="flex shrink-0 flex-col items-end gap-0.5 text-right"
+        >
+            <slot name="aside" />
         </div>
     </div>
 </template>

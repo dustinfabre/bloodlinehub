@@ -7,14 +7,20 @@ use App\Http\Requests\UpdatePairingRequest;
 use App\Models\Location;
 use App\Models\Pairing;
 use App\Models\Pigeon;
+use App\Services\Breeding\NestStage;
 use App\Services\Merits\GoldenPairs;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Pagination\LengthAwarePaginator;
+use Illuminate\Support\Carbon;
 use Inertia\Inertia;
 use Inertia\Response;
 
 class PairingController extends Controller
 {
+    // The breeding board's stage chips; "needs" is every nest with something to do now
+    public const BOARD_STAGES = ['needs', 'sitting', 'feeding', 'empty', 'ended'];
+
     /**     * Get the appropriate case-insensitive LIKE operator for the current database.
      */
     private function likeOperator(): string
@@ -22,44 +28,47 @@ class PairingController extends Controller
         return config('database.default') === 'pgsql' ? 'ilike' : 'like';
     }
 
-    /**     * Display a listing of pairings.
+    /**
+     * The breeding board: every pair together, as the user walks the nest boxes. Each shows where its nest is in
+     * the round (from its latest clutch) and the next thing to do, the nests that need the user first. Ended
+     * pairs are under their own chip.
      */
     public function index(Request $request): Response
     {
         $user = $request->user();
+        $today = Carbon::today();
 
-        // The status, pair name and search filters; shared by the list and the counts on the location tabs
-        $applyFilters = function ($query) use ($request) {
-            // Filter by status
-            if ($request->filled('status')) {
-                $query->where('status', $request->status);
-            }
+        // The stage chip: nests needing the user now, sitting, feeding, empty, or the pairs that have ended
+        $stage = in_array($request->query('stage'), self::BOARD_STAGES, true) ? $request->query('stage') : null;
+        $status = match (true) {
+            $stage === 'ended' => 'inactive',
+            $stage !== null => 'active',
+            in_array($request->query('status'), ['active', 'inactive'], true) => $request->query('status'),
+            default => 'active',
+        };
 
-            // Filter by pair name
+        // Pair name and search; shared by the board and the counts on the location tabs and stage chips
+        $applySearch = function ($query) use ($request) {
             if ($request->filled('pair_name')) {
                 $query->where('pair_name', $this->likeOperator(), '%'.$request->pair_name.'%');
             }
 
-            // Search across sire and dam details
+            // The pair's name, or the name or ring of its cock or hen
             if ($request->filled('search')) {
-                $search = $request->search;
+                $search = '%'.$request->search.'%';
                 $likeOp = $this->likeOperator();
+                $bird = fn ($q) => $q->where('name', $likeOp, $search)->orWhere('ring_number', $likeOp, $search);
                 // Grouped so the OR stays inside the user's own pairings
-                $query->where(function ($query) use ($search, $likeOp) {
-                    $query->whereHas('sire', function ($q) use ($search, $likeOp) {
-                        $q->where('name', $likeOp, '%'.$search.'%')
-                            ->orWhere('ring_number', $likeOp, '%'.$search.'%');
-                    })->orWhereHas('dam', function ($q) use ($search, $likeOp) {
-                        $q->where('name', $likeOp, '%'.$search.'%')
-                            ->orWhere('ring_number', $likeOp, '%'.$search.'%');
-                    });
-                });
+                $query->where(fn ($query) => $query
+                    ->where('pair_name', $likeOp, $search)
+                    ->orWhereHas('sire', $bird)
+                    ->orWhereHas('dam', $bird));
             }
         };
-
-        $query = Pairing::with(['sire', 'dam', 'offspring', 'breedingLocation:id,name'])
-            ->where('user_id', $user->id);
-        $applyFilters($query);
+        $applyFilters = function ($query) use ($applySearch, $status) {
+            $query->where('status', $status);
+            $applySearch($query);
+        };
 
         // One tab per breeding location, each with its number of pairs under the current filters
         $breedingLocations = Location::where('user_id', $user->id)
@@ -68,34 +77,142 @@ class PairingController extends Controller
             ->withCount(['pairings' => $applyFilters])
             ->orderBy('name')
             ->get();
-        $allCount = (clone $query)->count();
+        $allCount = Pairing::where('user_id', $user->id)->where($applyFilters)->count();
 
         // The tab: pairs bred at one location
         $location = ctype_digit((string) $request->query('location')) ? (int) $request->query('location') : null;
-        if ($location) {
-            $query->where('breeding_location_id', $location);
-        }
+        $atLocation = fn ($query) => $query
+            ->where('user_id', $user->id)
+            ->when($location, fn ($query) => $query->where('breeding_location_id', $location))
+            ->where($applySearch);
 
-        // Sort by pair name
-        $query->orderBy('pair_name', 'asc');
+        $pairs = Pairing::query()
+            ->where($atLocation)
+            ->where('status', $status)
+            ->with([
+                'sire:id,name,ring_number,color',
+                'dam:id,name,ring_number,color',
+                'breedingLocation:id,name',
+                'latestClutch' => fn ($query) => $query->withCount('offspring'),
+            ])
+            ->withCount(['clutches', 'offspring'])
+            ->orderBy('pair_name')
+            ->get()
+            ->map(fn (Pairing $pairing) => [$pairing, $status === 'active' ? NestStage::of($pairing, $today) : null]);
 
-        // Only the page sizes the page offers, so one request can't pull every pairing at once
-        $perPage = in_array($request->integer('per_page'), [10, 20, 50, 100], true) ? $request->integer('per_page') : 20;
-        $pairings = $query->paginate($perPage)->withQueryString();
+        // The chips count the pairs together at this location; the stage chip then narrows the board
+        $together = $status === 'active'
+            ? $pairs
+            : Pairing::query()->where($atLocation)->where('status', 'active')
+                ->with(['latestClutch' => fn ($query) => $query->withCount('offspring')])
+                ->get()
+                ->map(fn (Pairing $pairing) => [$pairing, NestStage::of($pairing, $today)]);
+        $stageCounts = [
+            'together' => $together->count(),
+            'needs' => $together->filter(fn ($pair) => $pair[1]->task() !== null)->count(),
+            'sitting' => $together->filter(fn ($pair) => $pair[1]->stage === NestStage::SITTING)->count(),
+            'feeding' => $together->filter(fn ($pair) => $pair[1]->stage === NestStage::FEEDING)->count(),
+            'empty' => $together->filter(fn ($pair) => $pair[1]->stage === NestStage::EMPTY)->count(),
+            'ended' => Pairing::query()->where($atLocation)->where('status', 'inactive')->count(),
+        ];
+
+        $pairs = match ($stage) {
+            'needs' => $pairs->filter(fn ($pair) => $pair[1]->task() !== null),
+            'sitting', 'feeding', 'empty' => $pairs->filter(fn ($pair) => $pair[1]->stage === $stage),
+            default => $pairs,
+        };
+
+        // Nests that need the user first (in Home's order), then the rest by stage, longest in it first
+        $rank = fn (?NestStage $nest) => match ($nest?->task()) {
+            'hatch' => 0,
+            'ring' => 1,
+            'clear' => 2,
+            'wean' => 3,
+            default => match ($nest?->stage) {
+                NestStage::FEEDING => 4,
+                NestStage::SITTING => 5,
+                default => 6,
+            },
+        };
+        $pairs = $status === 'active'
+            ? $pairs->sortBy([
+                fn ($a, $b) => $rank($a[1]) <=> $rank($b[1]),
+                fn ($a, $b) => ($b[1]->day ?? -1) <=> ($a[1]->day ?? -1),
+            ])
+            : $pairs->sortByDesc(fn ($pair) => $pair[0]->ended_at?->timestamp ?? 0);
+
+        // Only the page sizes the page offers, so one request can't pull every pairing at once. Most lofts fit
+        // on one page of the board, so a quick step (which reloads it) doesn't drop pairs added by "Show more"
+        $perPage = in_array($request->integer('per_page'), [10, 20, 50, 100], true) ? $request->integer('per_page') : 50;
+        $page = max(1, $request->integer('page', 1));
+        $onPage = $pairs->values()->forPage($page, $perPage)->values();
 
         // Golden Pair status of each pair on this page
-        $golden = app(GoldenPairs::class)->forPairs($user->id, $pairings->getCollection()->map(fn (Pairing $pairing) => [$pairing->sire_id, $pairing->dam_id]));
-        $pairings->getCollection()->each(fn (Pairing $pairing) => $pairing->setAttribute(
-            'golden_pair',
-            $golden[GoldenPairs::key((int) $pairing->sire_id, (int) $pairing->dam_id)] ?? null,
-        ));
+        $golden = app(GoldenPairs::class)->forPairs($user->id, $onPage->map(fn ($pair) => [$pair[0]->sire_id, $pair[0]->dam_id]));
+
+        $pairings = new LengthAwarePaginator(
+            $onPage->map(fn ($pair) => $this->boardItem(
+                $pair[0],
+                $pair[1],
+                $golden[GoldenPairs::key((int) $pair[0]->sire_id, (int) $pair[0]->dam_id)] ?? null,
+            )),
+            $pairs->count(),
+            $perPage,
+            $page,
+            ['path' => $request->url(), 'query' => $request->query()],
+        );
 
         return Inertia::render('pairings/Index', [
+            'today' => $today->toDateString(),
             'pairings' => $pairings,
             'breedingLocations' => $breedingLocations,
             'allCount' => $allCount,
-            'filters' => [...$request->only(['status', 'pair_name', 'search', 'per_page']), 'location' => $location],
+            'stageCounts' => $stageCounts,
+            // Each pair's latest clutch, so "Eggs laid" can be undone even once its stage chip hides the pair
+            'latestClutches' => $together->mapWithKeys(fn ($pair) => [$pair[0]->id => $pair[0]->latestClutch?->id]),
+            'filters' => [
+                ...$request->only(['pair_name', 'search', 'per_page']),
+                'status' => $status,
+                'stage' => $stage,
+                'location' => $location,
+            ],
         ]);
+    }
+
+    /**
+     * A pair on the breeding board.
+     *
+     * @param  array<string, mixed>|null  $golden
+     * @return array<string, mixed>
+     */
+    private function boardItem(Pairing $pairing, ?NestStage $nest, ?array $golden): array
+    {
+        $bird = fn ($pigeon) => $pigeon ? [
+            'id' => $pigeon->id,
+            'name' => $pigeon->name,
+            'ring_number' => $pigeon->ring_number,
+            'color' => $pigeon->color,
+        ] : null;
+
+        return [
+            'id' => $pairing->id,
+            'pair_name' => $pairing->pair_name,
+            'name' => $pairing->displayName(),
+            'status' => $pairing->status,
+            'started_at' => $pairing->started_at?->toDateString(),
+            'ended_at' => $pairing->ended_at?->toDateString(),
+            'sire' => $bird($pairing->sire),
+            'dam' => $bird($pairing->dam),
+            'breeding_location' => $pairing->breedingLocation ? [
+                'id' => $pairing->breedingLocation->id,
+                'name' => $pairing->breedingLocation->name,
+            ] : null,
+            // Clutches recorded for the pair, and youngsters entered from them
+            'rounds' => (int) $pairing->clutches_count,
+            'offspring_count' => (int) $pairing->offspring_count,
+            'nest' => $nest ? [...$nest->toArray(), 'task' => $nest->task()] : null,
+            'golden_pair' => $golden,
+        ];
     }
 
     /**
@@ -191,6 +308,7 @@ class PairingController extends Controller
             'sire',
             'dam',
             'breedingLocation',
+            'latestClutch' => fn ($query) => $query->withCount('offspring'),
             'offspring' => function ($query) {
                 $query->with('location:id,name,type')
                     ->orderBy('hatch_date', 'desc')
@@ -221,8 +339,13 @@ class PairingController extends Controller
                 ];
             });
 
+        // Where the nest is in the round, while the pair is together
+        $nest = $pairing->isActive() ? NestStage::of($pairing) : null;
+
         return Inertia::render('pairings/Show', [
+            'today' => Carbon::today()->toDateString(),
             'pairing' => $pairing,
+            'nest' => $nest ? [...$nest->toArray(), 'task' => $nest->task()] : null,
             'goldenPair' => app(GoldenPairs::class)->forPair($request->user()->id, $pairing->sire_id, $pairing->dam_id),
             'activePairings' => $activePairings,
             'locations' => Location::where('user_id', $request->user()->id)->orderBy('name')->get(['id', 'name', 'type']),

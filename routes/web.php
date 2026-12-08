@@ -9,6 +9,7 @@ use App\Http\Controllers\LocationController;
 use App\Http\Controllers\LoftCheckController;
 use App\Http\Controllers\MarketplaceController;
 use App\Http\Controllers\MeritSuggestionController;
+use App\Http\Controllers\NestYoungstersController;
 use App\Http\Controllers\PairingAnalysisController;
 use App\Http\Controllers\PairingController;
 use App\Http\Controllers\PedigreeAncestorController;
@@ -75,6 +76,9 @@ Route::middleware(['auth', 'verified'])->group(function () {
         ->name('pigeons.check-ring-number');
     Route::get('pigeons/suggest-ring-number', [PigeonController::class, 'suggestRingNumber'])
         ->name('pigeons.suggest-ring-number');
+    // Ring a nest: a hatched clutch's youngsters in one go
+    Route::post('pigeons/nest', [NestYoungstersController::class, 'store'])
+        ->name('pigeons.nest.store');
 
     // Importing pedigrees from photos, scans and PDFs of pedigree sheets
     Route::get('pedigree-imports', [PedigreeImportController::class, 'index'])

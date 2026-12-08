@@ -69,18 +69,27 @@ class BreedingLocationTest extends TestCase
         $this->pairing('S1', $stock);
         $this->pairing('N1', null);
 
+        // The board opens on the pairs together; the ended pair A2 is under its own chip
         $this->actingAs($this->user)
             ->get(route('pairings.index'))
             ->assertInertia(fn (Assert $page) => $page
                 ->component('pairings/Index')
-                ->where('allCount', 5)
+                ->where('allCount', 4)
                 ->has('breedingLocations', 2)
                 ->where('breedingLocations.0.name', 'Section A')
-                ->where('breedingLocations.0.pairings_count', 2)
+                ->where('breedingLocations.0.pairings_count', 1)
                 ->where('breedingLocations.1.name', 'Section B')
                 ->where('breedingLocations.1.pairings_count', 1)
-                ->has('pairings.data', 5)
+                ->has('pairings.data', 4)
+                ->where('stageCounts.ended', 1)
                 ->where('filters.location', null));
+
+        $this->actingAs($this->user)
+            ->get(route('pairings.index', ['location' => $sectionA->id, 'stage' => 'ended']))
+            ->assertInertia(fn (Assert $page) => $page
+                ->has('pairings.data', 1)
+                ->where('pairings.data.0.pair_name', 'A2')
+                ->where('breedingLocations.0.pairings_count', 1));
 
         // One tab shows the pairs bred there; the counts follow the other filters
         $this->actingAs($this->user)

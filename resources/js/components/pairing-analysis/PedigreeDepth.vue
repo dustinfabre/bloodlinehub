@@ -12,6 +12,8 @@ defineProps<{
     completeness: PairingAnalysisReport['completeness'];
     // The pair has bred the bird this is shown for (its pedigree), rather than a pairing being planned
     bred?: boolean;
+    // Without its card and heading, e.g. inside a fold
+    bare?: boolean;
 }>();
 
 const generationName = (generation: number) =>
@@ -25,8 +27,8 @@ const generationName = (generation: number) =>
 </script>
 
 <template>
-    <Card>
-        <CardHeader>
+    <component :is="bare ? 'div' : Card">
+        <CardHeader v-if="!bare">
             <CardTitle>Pedigree depth</CardTitle>
             <CardDescription
                 >Known ancestors of
@@ -34,7 +36,7 @@ const generationName = (generation: number) =>
                 depth gives a more reliable COI.</CardDescription
             >
         </CardHeader>
-        <CardContent class="space-y-3">
+        <component :is="bare ? 'div' : CardContent" class="space-y-3">
             <div
                 v-for="row in completeness"
                 :key="row.generation"
@@ -58,6 +60,6 @@ const generationName = (generation: number) =>
                     >{{ row.known }}/{{ row.total }}</span
                 >
             </div>
-        </CardContent>
-    </Card>
+        </component>
+    </component>
 </template>

@@ -12,15 +12,54 @@ use Inertia\Response;
 
 class LocationController extends Controller
 {
+    /**
+     * The sections of the loft, each with its cocks, hens and unsexed birds; opening one lists its birds, which can
+     * be ticked and moved to another section.
+     */
     public function index(Request $request): Response
     {
-        $locations = Location::where('user_id', $request->user()->id)
-            ->withCount(['pigeons', 'pairings', 'clutches'])
+        $userId = $request->user()->id;
+
+        $locations = Location::where('user_id', $userId)
+            ->withCount([
+                'pigeons',
+                'pairings',
+                'clutches',
+                'pairings as active_pairs_count' => fn ($query) => $query->where('status', 'active'),
+            ])
             ->orderBy('name')
             ->get();
 
+        // Birds in the loft by section, sex and status ("none": not in a section)
+        $counts = Pigeon::where('user_id', $userId)
+            ->inLoft()
+            ->selectRaw("location_id, status, coalesce(nullif(gender, ''), 'none') as sex, count(*) as total")
+            ->groupBy('location_id', 'status', 'sex')
+            ->get()
+            ->groupBy(fn ($row) => $row->location_id ?? 'none')
+            ->map(fn ($rows) => [
+                'in_loft' => (int) $rows->sum('total'),
+                'cocks' => (int) $rows->where('sex', 'male')->sum('total'),
+                'hens' => (int) $rows->where('sex', 'female')->sum('total'),
+                'unsexed' => (int) $rows->whereNotIn('sex', ['male', 'female'])->sum('total'),
+                'statuses' => $rows->groupBy('status')->map(fn ($group) => (int) $group->sum('total'))->sortDesc(),
+            ]);
+
         return Inertia::render('locations/Index', [
             'locations' => $locations,
+            'counts' => $counts,
+            // The birds of every section, in the standard search format; loaded when the first section is opened
+            'birds' => Inertia::optional(fn () => Pigeon::where('user_id', $userId)
+                ->inLoft()
+                ->with(Pigeon::SEARCH_RELATIONS)
+                ->orderBy('ring_number')
+                ->orderBy('name')
+                ->get([...Pigeon::SEARCH_COLUMNS, 'status', 'location_id'])
+                ->groupBy(fn (Pigeon $pigeon) => $pigeon->location_id ?? 'none')
+                ->map(fn ($birds) => $birds->map(fn (Pigeon $pigeon) => [
+                    ...$pigeon->searchSummary(),
+                    'status' => $pigeon->status,
+                ])->values())),
         ]);
     }
 

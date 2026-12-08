@@ -5,6 +5,8 @@ import { computed } from 'vue';
 interface Props {
     variant?: 'header' | 'sidebar';
     class?: string;
+    // No bottom nav on phones (a focused task like a loft count), so no room kept for it
+    focus?: boolean;
 }
 
 const props = defineProps<Props>();
@@ -14,8 +16,10 @@ const className = computed(() => props.class);
 <template>
     <SidebarInset
         v-if="props.variant === 'sidebar'"
-        class="pb-[calc(4rem+env(safe-area-inset-bottom))] md:pb-0"
-        :class="className"
+        :class="[
+            focus ? '' : 'pb-[calc(4rem+env(safe-area-inset-bottom))] md:pb-0',
+            className,
+        ]"
     >
         <slot />
     </SidebarInset>

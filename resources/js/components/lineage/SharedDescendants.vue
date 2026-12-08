@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import BirdRow from '@/components/lineage/BirdRow.vue';
 import { Button } from '@/components/ui/button';
-import { birdLabel, percent, relationName } from '@/lib/lineage';
+import { birdLabel, isProven, percent, relationName } from '@/lib/lineage';
 import { show as showPigeon } from '@/routes/pigeons';
 import type {
     DescentLine,
@@ -23,15 +23,12 @@ type View = 'all' | 'direct' | 'proven';
 const view = ref<View>('all');
 const limit = ref(30);
 
-const isProven = (row: SharedDescendant) =>
-    row.bird.merit_score > 0 || (row.bird.results?.top10 ?? 0) > 0;
-
 const rows = computed(() =>
-    props.report.birds.filter((row) =>
+    props.report.birds.filter((row: SharedDescendant) =>
         view.value === 'direct'
             ? row.direct
             : view.value === 'proven'
-              ? isProven(row)
+              ? isProven(row.bird)
               : true,
     ),
 );
@@ -42,7 +39,7 @@ const views = computed(() => [
     { value: 'all' as View, label: 'All', count: props.report.total },
     {
         value: 'direct' as View,
-        label: 'Direct offspring',
+        label: 'Their youngsters',
         count: props.report.direct,
     },
     { value: 'proven' as View, label: 'Proven', count: props.report.proven },
@@ -53,35 +50,37 @@ const lineText = (line: DescentLine, ancestor: string) =>
 </script>
 
 <template>
-    <div class="space-y-3">
-        <div class="flex flex-wrap gap-1" role="tablist">
+    <div class="flex flex-col gap-3">
+        <div class="flex gap-1.5 overflow-x-auto px-1" role="tablist">
             <button
                 v-for="option in views"
                 :key="option.value"
                 type="button"
                 role="tab"
                 :aria-selected="view === option.value"
-                class="inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-sm transition-colors"
+                class="flex h-8 shrink-0 items-center gap-1 rounded-full border px-3 text-[13px] font-semibold transition-colors"
                 :class="
                     view === option.value
                         ? 'border-primary bg-primary text-primary-foreground'
-                        : 'hover:bg-accent'
+                        : 'bg-card hover:bg-accent'
                 "
                 @click="view = option.value"
             >
-                {{ option.label }}
-                <span class="text-xs opacity-80">{{ option.count }}</span>
+                {{ option.label }} {{ option.count }}
             </button>
         </div>
 
-        <div v-if="rows.length" class="divide-y rounded-lg border">
+        <div
+            v-if="rows.length"
+            class="overflow-hidden rounded-2xl border bg-card [&>*+*]:border-t"
+        >
             <BirdRow
                 v-for="row in rows.slice(0, limit)"
                 :key="row.bird.key"
                 :bird="row.bird"
             >
-                <p v-if="row.direct" class="text-sm">
-                    <span class="font-medium">Offspring of this pair</span>
+                <p v-if="row.direct" class="font-medium text-foreground">
+                    Youngster of this pair
                 </p>
                 <template v-else>
                     <p
@@ -90,27 +89,21 @@ const lineText = (line: DescentLine, ancestor: string) =>
                             [row.from_b, bLabel],
                         ] as [DescentLine, string][]"
                         :key="ancestor"
-                        class="text-sm"
                     >
-                        <span class="font-medium">{{
+                        <span class="font-medium text-foreground">{{
                             lineText(line, ancestor)
                         }}</span>
                         <template v-if="line.via.length">
-                            <span class="text-muted-foreground"> via </span>
+                            via
                             <template
                                 v-for="(via, index) in line.via"
                                 :key="via.key"
                             >
-                                <span
-                                    v-if="index"
-                                    class="text-muted-foreground"
-                                >
-                                    →
-                                </span>
+                                <span v-if="index"> → </span>
                                 <Link
                                     v-if="via.id"
                                     :href="showPigeon({ pigeon: via.id }).url"
-                                    class="text-primary hover:underline"
+                                    class="font-medium text-foreground hover:underline"
                                     >{{ birdLabel(via) }}</Link
                                 >
                                 <span v-else>{{ birdLabel(via) }}</span>
@@ -119,25 +112,28 @@ const lineText = (line: DescentLine, ancestor: string) =>
                     </p>
                 </template>
                 <template #aside>
-                    <span
-                        class="text-xs text-muted-foreground"
+                    <b
+                        class="text-sm tabular-nums"
                         :title="`Expected share of genes from ${aLabel} and ${bLabel}`"
                     >
                         {{ percent(row.from_a.share) }} /
                         {{ percent(row.from_b.share) }}
-                    </span>
+                    </b>
+                    <span class="text-[11px] text-muted-foreground"
+                        >of each</span
+                    >
                 </template>
             </BirdRow>
         </div>
         <p
             v-else
-            class="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground"
+            class="rounded-2xl border border-dashed p-6 text-center text-sm text-muted-foreground"
         >
             {{
                 view === 'all'
                     ? (emptyText ?? 'No birds descend from both.')
                     : view === 'direct'
-                      ? 'No direct offspring recorded.'
+                      ? 'No youngsters of this pair recorded.'
                       : 'None of these birds has a merit or a top-10 result yet.'
             }}
         </p>

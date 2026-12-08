@@ -334,6 +334,13 @@ class LoftCheckTest extends TestCase
         $this->assertSame('All locations', $this->board()['lastCheck']['label']);
         $this->assertSame('All locations · PHA-2026', $this->board(['series' => 'PHA-2026'])['lastCheck']['label']);
         $this->assertNull($this->board(['status' => ['racing']])['lastCheck']);
+
+        // The review step lists the last few counts of the same group, newest first
+        $this->actingAs($this->user)->post(route('loft-checks.store'), ['present' => [$bird->id]]);
+        $earlier = $this->board()['earlierChecks'];
+        $this->assertCount(2, $earlier);
+        $this->assertTrue($earlier[0]['id'] > $earlier[1]['id']);
+        $this->assertSame([], $this->board(['status' => ['racing']])['earlierChecks']);
     }
 
     public function test_every_status_change_is_recorded(): void

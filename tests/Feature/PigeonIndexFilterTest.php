@@ -153,12 +153,34 @@ class PigeonIndexFilterTest extends TestCase
     public function test_per_page_accepts_supported_sizes_only(): void
     {
         $this->actingAs($this->user)
-            ->get(route('pigeons.index', ['per_page' => 24]))
-            ->assertInertia(fn (Assert $page) => $page->where('filters.per_page', 24));
+            ->get(route('pigeons.index', ['per_page' => 48]))
+            ->assertInertia(fn (Assert $page) => $page->where('filters.per_page', 48));
 
         $this->actingAs($this->user)
             ->get(route('pigeons.index', ['per_page' => 1000]))
-            ->assertInertia(fn (Assert $page) => $page->where('filters.per_page', 12));
+            ->assertInertia(fn (Assert $page) => $page->where('filters.per_page', 24));
+    }
+
+    public function test_the_list_shows_parents_in_the_standard_format_and_loft_counts(): void
+    {
+        $sire = Pigeon::create(['user_id' => $this->user->id, 'name' => 'Kleine Dirk', 'ring_number' => '23-01187', 'gender' => 'male', 'status' => 'breeding']);
+        Pigeon::create([
+            'user_id' => $this->user->id,
+            'ring_number' => '26-06553',
+            'status' => 'stock',
+            'sire_id' => $sire->id,
+            'dam_ring_number' => '22-07731',
+            'dam_name' => 'Outside hen',
+        ]);
+        Pigeon::create(['user_id' => $this->user->id, 'ring_number' => '25-04418', 'status' => 'missing']);
+
+        $this->actingAs($this->user)
+            ->get(route('pigeons.index', ['search' => '26-06553']))
+            ->assertInertia(fn (Assert $page) => $page
+                ->where('pigeons.data.0.sire', ['ring_number' => '23-01187', 'name' => 'Kleine Dirk', 'id' => $sire->id])
+                ->where('pigeons.data.0.dam', ['ring_number' => '22-07731', 'name' => 'Outside hen', 'id' => null])
+                ->where('counts.in_loft', 2)
+                ->where('counts.gone', 1));
     }
 
     /**
