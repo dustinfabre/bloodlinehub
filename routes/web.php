@@ -2,10 +2,6 @@
 
 use App\Http\Controllers\Auth\RegisteredUserController;
 use App\Http\Controllers\BloodlineController;
-use App\Http\Controllers\ClubController;
-use App\Http\Controllers\ClubSeasonController;
-use App\Http\Controllers\ClubSeasonEventController;
-use App\Http\Controllers\ClubSeasonRaceController;
 use App\Http\Controllers\ClutchController;
 use App\Http\Controllers\DashboardController;
 use App\Http\Controllers\LineageController;
@@ -13,9 +9,6 @@ use App\Http\Controllers\LocationController;
 use App\Http\Controllers\LoftCheckController;
 use App\Http\Controllers\MarketplaceController;
 use App\Http\Controllers\MeritSuggestionController;
-use App\Http\Controllers\OlrRaceController;
-use App\Http\Controllers\OlrSeasonController;
-use App\Http\Controllers\OlrSeasonRaceController;
 use App\Http\Controllers\PairingAnalysisController;
 use App\Http\Controllers\PairingController;
 use App\Http\Controllers\PedigreeAncestorController;
@@ -25,6 +18,11 @@ use App\Http\Controllers\PedigreeImportController;
 use App\Http\Controllers\PigeonController;
 use App\Http\Controllers\PigeonMeritController;
 use App\Http\Controllers\PlannedPairingController;
+use App\Http\Controllers\RaceController;
+use App\Http\Controllers\RaceEntryController;
+use App\Http\Controllers\RaceFlightController;
+use App\Http\Controllers\RaceOrganizerController;
+use App\Http\Controllers\RaceWinningController;
 use App\Http\Controllers\SalesController;
 use App\Http\Middleware\NoIndex;
 use App\Models\PaymentAccount;
@@ -226,129 +224,75 @@ Route::middleware(['auth', 'verified'])->group(function () {
     Route::delete('sales/{sale}', [SalesController::class, 'destroy'])
         ->name('sales.destroy');
 
-    // OLR Races management
-    Route::resource('olr-races', OlrRaceController::class);
+    // Races: one-loft races, club seasons, derbies and training logs
+    Route::get('races', [RaceController::class, 'index'])
+        ->name('races.index');
+    Route::get('races/create', [RaceController::class, 'create'])
+        ->name('races.create');
+    Route::post('races', [RaceController::class, 'store'])
+        ->name('races.store');
+    // "Record a training": a toss today in the training log
+    Route::post('races/training', [RaceController::class, 'training'])
+        ->name('races.training');
 
-    // Nested OLR routes: each {season}, {race} and {pigeon} must belong to the one before it (404 otherwise)
+    // Clubs and one-loft organizers
+    Route::get('races/organizers', [RaceOrganizerController::class, 'index'])
+        ->name('races.organizers.index');
+    Route::post('races/organizers', [RaceOrganizerController::class, 'store'])
+        ->name('races.organizers.store');
+    Route::patch('races/organizers/{organizer}', [RaceOrganizerController::class, 'update'])
+        ->name('races.organizers.update');
+    Route::delete('races/organizers/{organizer}', [RaceOrganizerController::class, 'destroy'])
+        ->name('races.organizers.destroy');
+
+    Route::get('races/{race}', [RaceController::class, 'show'])
+        ->name('races.show');
+    Route::get('races/{race}/edit', [RaceController::class, 'edit'])
+        ->name('races.edit');
+    Route::patch('races/{race}', [RaceController::class, 'update'])
+        ->name('races.update');
+    Route::delete('races/{race}', [RaceController::class, 'destroy'])
+        ->name('races.destroy');
+
+    // Nested race routes: each {flight}, {pigeon} and {winning} must belong to the race (404 otherwise)
     Route::scopeBindings()->group(function () {
-        // OLR Seasons
-        Route::get('olr-races/{olr_race}/seasons/create', [OlrSeasonController::class, 'create'])
-            ->name('olr-races.seasons.create');
-        Route::post('olr-races/{olr_race}/seasons', [OlrSeasonController::class, 'store'])
-            ->name('olr-races.seasons.store');
-        Route::get('olr-races/{olr_race}/seasons/{season}', [OlrSeasonController::class, 'show'])
-            ->name('olr-races.seasons.show');
-        Route::get('olr-races/{olr_race}/seasons/{season}/edit', [OlrSeasonController::class, 'edit'])
-            ->name('olr-races.seasons.edit');
-        Route::patch('olr-races/{olr_race}/seasons/{season}', [OlrSeasonController::class, 'update'])
-            ->name('olr-races.seasons.update');
-        Route::delete('olr-races/{olr_race}/seasons/{season}', [OlrSeasonController::class, 'destroy'])
-            ->name('olr-races.seasons.destroy');
+        // Birds entered and where each one stands
+        Route::post('races/{race}/entries', [RaceEntryController::class, 'store'])
+            ->name('races.entries.store');
+        Route::patch('races/{race}/entries/status', [RaceEntryController::class, 'bulkStatus'])
+            ->name('races.entries.status');
+        Route::post('races/{race}/entries/snooze', [RaceEntryController::class, 'snooze'])
+            ->name('races.entries.snooze');
+        Route::patch('races/{race}/entries/{pigeon}', [RaceEntryController::class, 'update'])
+            ->name('races.entries.update');
+        Route::delete('races/{race}/entries/{pigeon}', [RaceEntryController::class, 'destroy'])
+            ->name('races.entries.destroy');
 
-        // OLR Season Entries
-        Route::post('olr-races/{olr_race}/seasons/{season}/entries', [OlrSeasonController::class, 'addEntry'])
-            ->name('olr-races.seasons.entries.store');
-        Route::post('olr-races/{olr_race}/seasons/{season}/entries/bulk', [OlrSeasonController::class, 'addBulkEntries'])
-            ->name('olr-races.seasons.entries.bulk');
-        Route::delete('olr-races/{olr_race}/seasons/{season}/entries/{pigeon}', [OlrSeasonController::class, 'removeEntry'])
-            ->name('olr-races.seasons.entries.destroy');
-        Route::patch('olr-races/{olr_race}/seasons/{season}/entries/{pigeon}', [OlrSeasonController::class, 'updateEntry'])
-            ->name('olr-races.seasons.entries.update');
+        // Flights (trainings, races, hotspots, finals, laps) and their results
+        Route::post('races/{race}/flights', [RaceFlightController::class, 'store'])
+            ->name('races.flights.store');
+        Route::patch('races/{race}/flights/{flight}', [RaceFlightController::class, 'update'])
+            ->name('races.flights.update');
+        Route::delete('races/{race}/flights/{flight}', [RaceFlightController::class, 'destroy'])
+            ->name('races.flights.destroy');
+        Route::get('races/{race}/flights/{flight}/results', [RaceFlightController::class, 'results'])
+            ->name('races.flights.results');
+        Route::post('races/{race}/flights/{flight}/results', [RaceFlightController::class, 'saveResults'])
+            ->name('races.flights.results.store');
 
-        // OLR Season Races
-        Route::get('olr-races/{olr_race}/seasons/{season}/races/create', [OlrSeasonRaceController::class, 'create'])
-            ->name('olr-races.seasons.races.create');
-        Route::post('olr-races/{olr_race}/seasons/{season}/races', [OlrSeasonRaceController::class, 'store'])
-            ->name('olr-races.seasons.races.store');
-        Route::get('olr-races/{olr_race}/seasons/{season}/races/{race}', [OlrSeasonRaceController::class, 'show'])
-            ->name('olr-races.seasons.races.show');
-        Route::get('olr-races/{olr_race}/seasons/{season}/races/{race}/edit', [OlrSeasonRaceController::class, 'edit'])
-            ->name('olr-races.seasons.races.edit');
-        Route::patch('olr-races/{olr_race}/seasons/{season}/races/{race}', [OlrSeasonRaceController::class, 'update'])
-            ->name('olr-races.seasons.races.update');
-        Route::delete('olr-races/{olr_race}/seasons/{season}/races/{race}', [OlrSeasonRaceController::class, 'destroy'])
-            ->name('olr-races.seasons.races.destroy');
-
-        // OLR Race Results
-        Route::post('olr-races/{olr_race}/seasons/{season}/races/{race}/results', [OlrSeasonRaceController::class, 'addResult'])
-            ->name('olr-races.seasons.races.results.store');
-        Route::delete('olr-races/{olr_race}/seasons/{season}/races/{race}/results/{pigeon}', [OlrSeasonRaceController::class, 'removeResult'])
-            ->name('olr-races.seasons.races.results.destroy');
-        Route::patch('olr-races/{olr_race}/seasons/{season}/races/{race}/results/{pigeon}', [OlrSeasonRaceController::class, 'updateResult'])
-            ->name('olr-races.seasons.races.results.update');
-        Route::post('olr-races/{olr_race}/seasons/{season}/races/{race}/add-all-entries', [OlrSeasonRaceController::class, 'addAllEntries'])
-            ->name('olr-races.seasons.races.add-all-entries');
+        // Prize money and pools
+        Route::post('races/{race}/winnings', [RaceWinningController::class, 'store'])
+            ->name('races.winnings.store');
+        Route::delete('races/{race}/winnings/{winning}', [RaceWinningController::class, 'destroy'])
+            ->name('races.winnings.destroy');
     });
 
-    // Clubs management
-    Route::resource('clubs', ClubController::class);
-
-    // Nested club routes: each {season}, {event}, {race} and {pigeon} must belong to the one before it (404 otherwise)
-    Route::scopeBindings()->group(function () {
-        // Club Seasons
-        Route::get('clubs/{club}/seasons/create', [ClubSeasonController::class, 'create'])
-            ->name('clubs.seasons.create');
-        Route::post('clubs/{club}/seasons', [ClubSeasonController::class, 'store'])
-            ->name('clubs.seasons.store');
-        Route::get('clubs/{club}/seasons/{season}', [ClubSeasonController::class, 'show'])
-            ->name('clubs.seasons.show');
-        Route::get('clubs/{club}/seasons/{season}/edit', [ClubSeasonController::class, 'edit'])
-            ->name('clubs.seasons.edit');
-        Route::patch('clubs/{club}/seasons/{season}', [ClubSeasonController::class, 'update'])
-            ->name('clubs.seasons.update');
-        Route::delete('clubs/{club}/seasons/{season}', [ClubSeasonController::class, 'destroy'])
-            ->name('clubs.seasons.destroy');
-
-        // Club Season Entries
-        Route::post('clubs/{club}/seasons/{season}/entries', [ClubSeasonController::class, 'addEntry'])
-            ->name('clubs.seasons.entries.store');
-        Route::post('clubs/{club}/seasons/{season}/entries/bulk', [ClubSeasonController::class, 'addBulkEntries'])
-            ->name('clubs.seasons.entries.bulk');
-        Route::delete('clubs/{club}/seasons/{season}/entries/{pigeon}', [ClubSeasonController::class, 'removeEntry'])
-            ->name('clubs.seasons.entries.destroy');
-        Route::patch('clubs/{club}/seasons/{season}/entries/{pigeon}', [ClubSeasonController::class, 'updateEntry'])
-            ->name('clubs.seasons.entries.update');
-
-        // Club Season Events
-        Route::post('clubs/{club}/seasons/{season}/events', [ClubSeasonEventController::class, 'store'])
-            ->name('clubs.seasons.events.store');
-        Route::get('clubs/{club}/seasons/{season}/events/{event}', [ClubSeasonEventController::class, 'show'])
-            ->name('clubs.seasons.events.show');
-        Route::patch('clubs/{club}/seasons/{season}/events/{event}', [ClubSeasonEventController::class, 'update'])
-            ->name('clubs.seasons.events.update');
-        Route::delete('clubs/{club}/seasons/{season}/events/{event}', [ClubSeasonEventController::class, 'destroy'])
-            ->name('clubs.seasons.events.destroy');
-        Route::post('clubs/{club}/seasons/{season}/events/{event}/entries', [ClubSeasonEventController::class, 'addEntry'])
-            ->name('clubs.seasons.events.entries.store');
-        Route::post('clubs/{club}/seasons/{season}/events/{event}/entries/bulk', [ClubSeasonEventController::class, 'addBulkEntries'])
-            ->name('clubs.seasons.events.entries.bulk');
-        Route::delete('clubs/{club}/seasons/{season}/events/{event}/entries/{pigeon}', [ClubSeasonEventController::class, 'removeEntry'])
-            ->name('clubs.seasons.events.entries.destroy');
-
-        // Club Season Races
-        Route::get('clubs/{club}/seasons/{season}/races/create', [ClubSeasonRaceController::class, 'create'])
-            ->name('clubs.seasons.races.create');
-        Route::post('clubs/{club}/seasons/{season}/races', [ClubSeasonRaceController::class, 'store'])
-            ->name('clubs.seasons.races.store');
-        Route::get('clubs/{club}/seasons/{season}/races/{race}', [ClubSeasonRaceController::class, 'show'])
-            ->name('clubs.seasons.races.show');
-        Route::get('clubs/{club}/seasons/{season}/races/{race}/edit', [ClubSeasonRaceController::class, 'edit'])
-            ->name('clubs.seasons.races.edit');
-        Route::patch('clubs/{club}/seasons/{season}/races/{race}', [ClubSeasonRaceController::class, 'update'])
-            ->name('clubs.seasons.races.update');
-        Route::delete('clubs/{club}/seasons/{season}/races/{race}', [ClubSeasonRaceController::class, 'destroy'])
-            ->name('clubs.seasons.races.destroy');
-
-        // Club Race Results
-        Route::post('clubs/{club}/seasons/{season}/races/{race}/results', [ClubSeasonRaceController::class, 'addResult'])
-            ->name('clubs.seasons.races.results.store');
-        Route::delete('clubs/{club}/seasons/{season}/races/{race}/results/{pigeon}', [ClubSeasonRaceController::class, 'removeResult'])
-            ->name('clubs.seasons.races.results.destroy');
-        Route::patch('clubs/{club}/seasons/{season}/races/{race}/results/{pigeon}', [ClubSeasonRaceController::class, 'updateResult'])
-            ->name('clubs.seasons.races.results.update');
-        Route::post('clubs/{club}/seasons/{season}/races/{race}/add-all-entries', [ClubSeasonRaceController::class, 'addAllEntries'])
-            ->name('clubs.seasons.races.add-all-entries');
-    });
+    // The old OLR Races and Clubs pages, for bookmarks: a season opens as the race it became, anything else as the
+    // races hub
+    Route::get('olr-races/{path?}', [RaceController::class, 'legacy'])
+        ->where('path', '.*');
+    Route::get('clubs/{path?}', [RaceController::class, 'legacy'])
+        ->where('path', '.*');
 });
 
 require __DIR__.'/settings.php';

@@ -7,16 +7,10 @@ import { computed } from 'vue';
 // "Beta" banner and disclaimer at the top of every page of the sections that are still being polished
 const SECTIONS = [
     {
-        prefix: '/olr-races',
-        name: 'OLR',
+        prefix: '/races',
+        name: 'Races',
         disclaimer:
-            'Standings, positions and speeds here are worked out from what you enter. Always go by the official results the race publishes.',
-    },
-    {
-        prefix: '/clubs',
-        name: 'Clubs',
-        disclaimer:
-            "Standings and results here are worked out from what you enter. Always go by your club's official results.",
+            "Standings, places and speeds here are worked out from what you enter. Always go by the official results your club or the race organizer publishes.",
     },
     {
         prefix: '/sales',

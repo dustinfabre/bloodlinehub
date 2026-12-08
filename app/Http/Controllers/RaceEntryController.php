@@ -1,0 +1,135 @@
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Enums\RaceEntryStatus;
+use App\Models\Pigeon;
+use App\Models\Race;
+use App\Models\RaceFlight;
+use App\Models\RaceResult;
+use App\Models\RaceWinning;
+use App\Services\Races\RaceEntries;
+use App\Services\Races\RaceSheet;
+use Illuminate\Http\RedirectResponse;
+use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\Rule;
+
+/**
+ * The birds entered in a race and where each one stands in it.
+ */
+class RaceEntryController extends Controller
+{
+    public function __construct(private RaceEntries $entries) {}
+
+    public function store(Request $request, Race $race): RedirectResponse
+    {
+        $this->authorizeRace($request, $race);
+
+        $validated = $request->validate([
+            'pigeon_ids' => ['required', 'array', 'min:1', 'max:1000'],
+            'pigeon_ids.*' => ['integer', Rule::exists('pigeons', 'id')->where('user_id', $race->user_id)],
+        ]);
+
+        $count = $this->entries->enter($race, array_map('intval', $validated['pigeon_ids']));
+
+        return back()->with('success', $count === 1 ? 'Bird entered.' : "{$count} birds entered.");
+    }
+
+    /**
+     * Change one bird's race status, entry number, notes or overall position. Only the fields sent change.
+     */
+    public function update(Request $request, Race $race, Pigeon $pigeon): RedirectResponse
+    {
+        $this->authorizeRace($request, $race);
+
+        $validated = $request->validate([
+            'status' => ['sometimes', Rule::enum(RaceEntryStatus::class)],
+            'status_on' => ['nullable', 'date'],
+            'status_note' => ['nullable', 'string', 'max:255'],
+            'entry_number' => ['sometimes', 'nullable', 'string', 'max:64'],
+            'notes' => ['sometimes', 'nullable', 'string', 'max:5000'],
+            'overall_position' => ['sometimes', 'nullable', 'integer', 'min:1', 'max:1000000'],
+        ]);
+
+        $entry = $race->entries()->where('pigeon_id', $pigeon->id)->with('pigeon')->firstOrFail();
+
+        $entry->update(collect($validated)->only(['entry_number', 'notes', 'overall_position'])->all());
+
+        if (isset($validated['status'])) {
+            $this->entries->setStatus(
+                [$entry],
+                RaceEntryStatus::from($validated['status']),
+                $validated['status_on'] ?? null,
+                array_key_exists('status_note', $validated) ? ($validated['status_note'] ?? '') : null,
+            );
+        }
+
+        return back()->with('success', 'Entry updated.');
+    }
+
+    /**
+     * Change several birds' race status at once, e.g. "Mark missing" for birds not home.
+     */
+    public function bulkStatus(Request $request, Race $race): RedirectResponse
+    {
+        $this->authorizeRace($request, $race);
+
+        $validated = $request->validate([
+            'pigeon_ids' => ['required', 'array', 'min:1', 'max:1000'],
+            'pigeon_ids.*' => ['integer'],
+            'status' => ['required', Rule::enum(RaceEntryStatus::class)],
+            'status_on' => ['nullable', 'date'],
+        ]);
+
+        $entries = $race->entries()->whereIn('pigeon_id', $validated['pigeon_ids'])->with('pigeon')->get();
+        $status = RaceEntryStatus::from($validated['status']);
+
+        $this->entries->setStatus($entries, $status, $validated['status_on'] ?? null);
+
+        $count = $entries->count();
+
+        return back()->with('success', ($count === 1 ? '1 bird' : "{$count} birds").' marked '.strtolower($status->label()).'.');
+    }
+
+    /**
+     * "Still waiting": don't offer these birds as missing for another two days.
+     */
+    public function snooze(Request $request, Race $race): RedirectResponse
+    {
+        $this->authorizeRace($request, $race);
+
+        $validated = $request->validate([
+            'pigeon_ids' => ['required', 'array', 'min:1', 'max:1000'],
+            'pigeon_ids.*' => ['integer'],
+        ]);
+
+        $race->entries()
+            ->whereIn('pigeon_id', $validated['pigeon_ids'])
+            ->update(['missing_snoozed_until' => Carbon::today()->addDays(RaceSheet::MISSING_AFTER_DAYS)]);
+
+        return back()->with('success', 'We’ll ask again in '.RaceSheet::MISSING_AFTER_DAYS.' days.');
+    }
+
+    /**
+     * Take a bird out of the race, with its results and winnings in it.
+     */
+    public function destroy(Request $request, Race $race, Pigeon $pigeon): RedirectResponse
+    {
+        $this->authorizeRace($request, $race);
+
+        DB::transaction(function () use ($race, $pigeon) {
+            RaceResult::whereIn('race_flight_id', RaceFlight::where('race_id', $race->id)->select('id'))->where('pigeon_id', $pigeon->id)->delete();
+            RaceWinning::where('race_id', $race->id)->where('pigeon_id', $pigeon->id)->delete();
+            $race->entries()->where('pigeon_id', $pigeon->id)->delete();
+        });
+
+        return back()->with('success', 'Bird removed from the race.');
+    }
+
+    private function authorizeRace(Request $request, Race $race): void
+    {
+        abort_if($race->user_id !== $request->user()->id, 403);
+    }
+}

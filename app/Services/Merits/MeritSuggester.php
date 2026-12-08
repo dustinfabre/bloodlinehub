@@ -2,8 +2,10 @@
 
 namespace App\Services\Merits;
 
+use App\Enums\FlightOutcome;
 use App\Enums\MeritLevel;
 use App\Enums\MeritType;
+use App\Enums\RaceKind;
 use App\Enums\RaceType;
 use App\Models\Pigeon;
 use App\Models\PigeonMerit;
@@ -12,18 +14,19 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
 /**
- * Suggests merits from what the loft already records: race results (OLR and club seasons) and the merits of a
- * bird's offspring. Nothing is added automatically; the breeder adds or dismisses each suggestion.
+ * Suggests merits from what the loft already records: race results (one-loft races, club seasons and derbies) and
+ * the merits of a bird's offspring. Nothing is added automatically; the breeder adds or dismisses each suggestion.
  *
  * Rules (the same for every loft):
  *  - Race Winner: 1st in a regular race.
- *  - Final Race Winner / Hot Spot Winner: top 10 in a race marked as the final / a hot spot.
- *  - Prize Winner: in the top 20% of the birds released (needs birds released on the race), once per season.
- *  - Overall Winner: overall position 1–10 recorded on the season entry.
- *  - Superset Winner: clocked in every lap of a completed season (two laps or more).
- *  - Finisher: clocked in some laps of a completed season, but not all.
+ *  - Final Race Winner / Hot Spot Winner: top 10 in a flight marked as the final / a hot spot.
+ *  - Prize Winner: in the top 20% of the birds released (from the flight, or else the race's field), once per race.
+ *  - Overall Winner: overall position 1–10 recorded on the race entry.
+ *  - Superset Winner: home in race time in every lap of a completed race (two laps or more).
+ *  - Finisher: home in race time in some laps of a completed race, but not all.
  *  - Breeder of Winners: two or more children or grandchildren hold a winning merit.
- * Training tosses never count.
+ * Training tosses never count, and neither do late birds. The merit level follows the race kind (OLR, Club, Derby).
+ * Suggestions point at their race ("race:12") or flight ("flight:40").
  */
 class MeritSuggester
 {
@@ -34,31 +37,6 @@ class MeritSuggester
     public const MIN_LAPS = 2;
 
     public const BREEDER_MIN_WINNERS = 2;
-
-    private const KINDS = [
-        'olr' => [
-            'results' => 'olr_race_results',
-            'race_fk' => 'olr_season_race_id',
-            'races' => 'olr_season_races',
-            'season_fk' => 'olr_season_id',
-            'seasons' => 'olr_seasons',
-            'entries' => 'olr_season_entries',
-            'owners' => 'olr_races',
-            'owner_fk' => 'olr_race_id',
-            'level' => MeritLevel::Olr,
-        ],
-        'club' => [
-            'results' => 'club_race_results',
-            'race_fk' => 'club_season_race_id',
-            'races' => 'club_season_races',
-            'season_fk' => 'club_season_id',
-            'seasons' => 'club_seasons',
-            'entries' => 'club_season_entries',
-            'owners' => 'clubs',
-            'owner_fk' => 'club_id',
-            'level' => MeritLevel::Club,
-        ],
-    ];
 
     /**
      * Open suggestions for these loft birds (already checked to belong to $userId), keyed by pigeon id.
@@ -77,7 +55,7 @@ class MeritSuggester
         $found = [];
 
         $sources = [
-            ...array_map(fn (string $kind) => $this->racing($kind, $pigeonIds)['suggestions'], array_keys(self::KINDS)),
+            $this->racing($pigeonIds)['suggestions'],
             $this->breeding($userId, $pigeonIds),
         ];
 
@@ -91,30 +69,27 @@ class MeritSuggester
     }
 
     /**
-     * One season's standings: laps clocked, best position and overall position for each entry, with its open
-     * suggestions from this season.
+     * One race's standings: laps home, best position and overall position for each entry, with its open
+     * suggestions from this race.
      *
-     * @param  'olr'|'club'  $kind
      * @return array<int, array{laps: int, clocked: int, best: ?int, overall_position: ?int, suggestions: list<array<string, mixed>>}>
      */
-    public function season(string $kind, int $seasonId): array
+    public function season(int $raceId): array
     {
-        $tables = self::KINDS[$kind];
-
-        $entries = $this->ownersRows(DB::table($tables['entries'].' as entry'), $tables, 'entry')
-            ->where('entry.'.$tables['season_fk'], $seasonId)
+        $entries = $this->ownersRows(DB::table('race_entries as entry')->join('races as race', 'race.id', '=', 'entry.race_id'), 'entry')
+            ->where('entry.race_id', $raceId)
             ->pluck('entry.overall_position', 'entry.pigeon_id');
 
         if ($entries->isEmpty()) {
             return [];
         }
 
-        $racing = $this->racing($kind, $entries->keys()->map(fn ($id) => (int) $id)->all(), $seasonId);
+        $racing = $this->racing($entries->keys()->map(fn ($id) => (int) $id)->all(), $raceId);
         $open = $this->open($racing['suggestions']);
-        $laps = $racing['laps'][$seasonId] ?? 0;
+        $laps = $racing['laps'][$raceId] ?? 0;
 
-        return $entries->mapWithKeys(function ($overall, $pigeonId) use ($racing, $open, $laps, $seasonId) {
-            $stats = $racing['stats'][$pigeonId][$seasonId] ?? ['clocked' => 0, 'best' => null];
+        return $entries->mapWithKeys(function ($overall, $pigeonId) use ($racing, $open, $laps, $raceId) {
+            $stats = $racing['stats'][$pigeonId][$raceId] ?? ['clocked' => 0, 'best' => null];
 
             return [(int) $pigeonId => [
                 'laps' => $laps,
@@ -127,43 +102,40 @@ class MeritSuggester
     }
 
     /**
-     * Suggestions from race results, plus per-season stats.
+     * Suggestions from race results, plus per-race stats.
      *
-     * @param  'olr'|'club'  $kind
      * @param  list<int>  $pigeonIds
      * @return array{suggestions: array<int, list<array>>, stats: array<int, array<int, array{clocked: int, best: ?int}>>, laps: array<int, int>}
      */
-    private function racing(string $kind, array $pigeonIds, ?int $seasonId = null): array
+    private function racing(array $pigeonIds, ?int $raceId = null): array
     {
-        $tables = self::KINDS[$kind];
-        $level = $tables['level'];
-
         $rows = $this->ownersRows(
-            DB::table($tables['results'].' as result')
-                ->join($tables['races'].' as race', 'race.id', '=', 'result.'.$tables['race_fk'])
-                ->join($tables['seasons'].' as season', 'season.id', '=', 'race.'.$tables['season_fk']),
-            $tables,
+            DB::table('race_results as result')
+                ->join('race_flights as flight', 'flight.id', '=', 'result.race_flight_id')
+                ->join('races as race', 'race.id', '=', 'flight.race_id'),
             'result',
         )
             ->whereIn('result.pigeon_id', $pigeonIds)
-            ->where('season.status', '!=', 'cancelled')
-            ->when($seasonId, fn ($query) => $query->where('season.id', $seasonId))
-            ->orderBy('race.race_date')
-            ->orderBy('race.id')
+            ->where('race.status', '!=', 'cancelled')
+            ->when($raceId, fn ($query) => $query->where('race.id', $raceId))
+            ->orderByRaw('flight.flown_on is null')
+            ->orderBy('flight.flown_on')
+            ->orderBy('flight.sequence')
+            ->orderBy('flight.id')
             ->get([
-                'result.pigeon_id', 'result.position', 'result.arrival_time', 'result.did_not_arrive',
-                'race.id as race_id', 'race.name as race_name', 'race.release_point', 'race.race_type', 'race.birds_released',
-                'season.id as season_id', 'season.name as season_name', 'season.year', 'season.status as season_status',
+                'result.pigeon_id', 'result.position', 'result.outcome',
+                'flight.id as flight_id', 'flight.name as flight_name', 'flight.release_point', 'flight.type', 'flight.birds_released',
+                'race.id as race_id', 'race.name as race_name', 'race.kind', 'race.year', 'race.status as race_status', 'race.field_size',
             ]);
 
-        $overall = $this->ownersRows(DB::table($tables['entries'].' as entry'), $tables, 'entry')
+        $overall = $this->ownersRows(DB::table('race_entries as entry')->join('races as race', 'race.id', '=', 'entry.race_id'), 'entry')
             ->whereIn('entry.pigeon_id', $pigeonIds)
             ->whereNotNull('entry.overall_position')
-            ->where('season.status', '!=', 'cancelled')
-            ->when($seasonId, fn ($query) => $query->where('season.id', $seasonId))
-            ->get(['entry.pigeon_id', 'entry.overall_position', 'season.id as season_id', 'season.name as season_name', 'season.year']);
+            ->where('race.status', '!=', 'cancelled')
+            ->when($raceId, fn ($query) => $query->where('race.id', $raceId))
+            ->get(['entry.pigeon_id', 'entry.overall_position', 'race.id as race_id', 'race.name as race_name', 'race.kind', 'race.year']);
 
-        $laps = $this->laps($kind, $rows->pluck('season_id')->merge($seasonId ? [$seasonId] : [])->unique()->all());
+        $laps = $this->laps($rows->pluck('race_id')->merge($raceId ? [$raceId] : [])->unique()->all());
 
         $suggestions = [];
         $stats = [];
@@ -171,78 +143,80 @@ class MeritSuggester
         foreach ($rows->groupBy('pigeon_id') as $pigeonId => $pigeonRows) {
             $pigeonId = (int) $pigeonId;
 
-            foreach ($pigeonRows->groupBy('season_id') as $seasonKey => $seasonRows) {
-                $season = $seasonRows->first();
-                $year = (int) $season->year ?: null;
+            foreach ($pigeonRows->groupBy('race_id') as $raceKey => $raceRows) {
+                $race = $raceRows->first();
+                $level = (RaceKind::tryFrom((string) $race->kind) ?? RaceKind::Club)->meritLevel();
+                $year = (int) $race->year ?: null;
                 $prizes = [];
                 $clockedLaps = [];
                 $best = null;
 
-                foreach ($seasonRows as $row) {
-                    $type = RaceType::tryFrom((string) $row->race_type) ?? RaceType::Regular;
+                foreach ($raceRows as $row) {
+                    $type = RaceType::tryFrom((string) $row->type) ?? RaceType::Regular;
 
                     if (! $type->countsForMerits() || ! self::clocked($row)) {
                         continue;
                     }
 
-                    $clockedLaps[$row->race_id] = true;
+                    $clockedLaps[$row->flight_id] = true;
                     $position = $row->position !== null ? (int) $row->position : null;
 
                     if ($position === null) {
                         continue;
                     }
 
+                    $field = $row->birds_released ?: $row->field_size;
                     $best = $best === null ? $position : min($best, $position);
-                    $place = self::place($position, $row->birds_released);
-                    $race = self::raceLabel($row, $type);
-                    $source = "{$kind}_race:{$row->race_id}";
+                    $place = self::place($position, $field);
+                    $flight = self::flightLabel($row, $type);
+                    $source = "flight:{$row->flight_id}";
 
-                    $raceMerit = match (true) {
+                    $flightMerit = match (true) {
                         $type === RaceType::Final && $position <= self::TOP_PLACES => [MeritType::FinalRaceWinner, "{$place} in the final"],
                         $type === RaceType::HotSpot && $position <= self::TOP_PLACES => [MeritType::HotSpotWinner, "{$place} in the hot spot"],
                         $type === RaceType::Regular && $position === 1 => [MeritType::RaceWinner, $place],
                         default => null,
                     };
 
-                    if ($raceMerit) {
-                        [$meritType, $what] = $raceMerit;
+                    if ($flightMerit) {
+                        [$meritType, $what] = $flightMerit;
                         $suggestions[$pigeonId][] = $this->suggestion(
                             $pigeonId, $meritType, $level, $year,
-                            "{$what} · {$race} · {$season->season_name}",
+                            "{$what} · {$flight} · {$race->race_name}",
                             $source,
-                            ucfirst("{$what}, {$race}"),
+                            ucfirst("{$what}, {$flight}"),
                         );
 
                         continue;
                     }
 
-                    if ($row->birds_released && $position <= (int) ceil($row->birds_released * self::PRIZE_SHARE)) {
-                        $prizes[] = "{$race} ({$place})";
+                    if ($field && $position <= (int) ceil($field * self::PRIZE_SHARE)) {
+                        $prizes[] = "{$flight} ({$place})";
                     }
                 }
 
-                $stats[$pigeonId][(int) $seasonKey] = ['clocked' => count($clockedLaps), 'best' => $best];
+                $stats[$pigeonId][(int) $raceKey] = ['clocked' => count($clockedLaps), 'best' => $best];
 
                 if ($prizes) {
                     $times = count($prizes) === 1 ? 'once' : count($prizes).'×';
                     $suggestions[$pigeonId][] = $this->suggestion(
                         $pigeonId, MeritType::PrizeWinner, $level, $year,
-                        "In the prizes {$times} · {$season->season_name}",
-                        "{$kind}_season:{$season->season_id}",
+                        "In the prizes {$times} · {$race->race_name}",
+                        "race:{$race->race_id}",
                         'Top 20% in '.implode(', ', $prizes),
                     );
                 }
 
-                // A series is only judged once the season is over
-                $total = $laps[(int) $seasonKey] ?? 0;
+                // A series is only judged once the race is over
+                $total = $laps[(int) $raceKey] ?? 0;
                 $clocked = count($clockedLaps);
 
-                if ($season->season_status === 'completed' && $total >= self::MIN_LAPS && $clocked > 0) {
+                if ($race->race_status === 'completed' && $total >= self::MIN_LAPS && $clocked > 0) {
                     $superset = $clocked >= $total;
                     $suggestions[$pigeonId][] = $this->suggestion(
                         $pigeonId, $superset ? MeritType::Superset : MeritType::Finisher, $level, $year,
-                        "Clocked {$clocked}/{$total} laps · {$season->season_name}",
-                        "{$kind}_season:{$season->season_id}",
+                        "Clocked {$clocked}/{$total} laps · {$race->race_name}",
+                        "race:{$race->race_id}",
                         $superset ? "Clocked in all {$total} laps" : "Clocked in {$clocked} of {$total} laps",
                     );
                 }
@@ -257,10 +231,11 @@ class MeritSuggester
             }
 
             $place = self::ordinal($position);
+            $level = (RaceKind::tryFrom((string) $row->kind) ?? RaceKind::Club)->meritLevel();
             $suggestions[(int) $row->pigeon_id][] = $this->suggestion(
                 (int) $row->pigeon_id, MeritType::OverallWinner, $level, (int) $row->year ?: null,
-                "{$place} overall · {$row->season_name}",
-                "{$kind}_season:{$row->season_id}",
+                "{$place} overall · {$row->race_name}",
+                "race:{$row->race_id}",
                 "{$place} in the overall standings",
             );
         }
@@ -269,54 +244,44 @@ class MeritSuggester
     }
 
     /**
-     * Laps per season: races that count for merits and have results recorded (laps not flown yet don't count).
+     * Laps per race: flights that count for merits and have results recorded (flights not flown yet, or only
+     * basketed, don't count).
      *
-     * @param  'olr'|'club'  $kind
-     * @param  array<int, int>  $seasonIds
+     * @param  array<int, int>  $raceIds
      * @return array<int, int>
      */
-    private function laps(string $kind, array $seasonIds): array
+    private function laps(array $raceIds): array
     {
-        if (! $seasonIds) {
+        if (! $raceIds) {
             return [];
         }
 
-        $tables = self::KINDS[$kind];
-
-        return DB::table($tables['races'].' as race')
-            ->join($tables['seasons'].' as season', 'season.id', '=', 'race.'.$tables['season_fk'])
-            ->join($tables['owners'].' as owner', 'owner.id', '=', 'season.'.$tables['owner_fk'])
-            ->whereIn('race.'.$tables['season_fk'], $seasonIds)
-            ->where('race.race_type', '!=', RaceType::Training->value)
+        return DB::table('race_flights as flight')
+            ->join('races as race', 'race.id', '=', 'flight.race_id')
+            ->whereIn('flight.race_id', $raceIds)
+            ->where('flight.type', '!=', RaceType::Training->value)
             ->whereExists(fn ($query) => $query
                 ->select(DB::raw(1))
-                ->from($tables['results'].' as result')
+                ->from('race_results as result')
                 ->join('pigeons as bird', 'bird.id', '=', 'result.pigeon_id')
-                ->whereColumn('result.'.$tables['race_fk'], 'race.id')
-                ->whereColumn('bird.user_id', 'owner.user_id'))
-            ->groupBy('race.'.$tables['season_fk'])
-            ->selectRaw('race.'.$tables['season_fk'].' as season_id, count(*) as laps')
-            ->pluck('laps', 'season_id')
+                ->whereColumn('result.race_flight_id', 'flight.id')
+                ->whereNotNull('result.outcome')
+                ->whereColumn('bird.user_id', 'race.user_id'))
+            ->groupBy('flight.race_id')
+            ->selectRaw('flight.race_id as race_id, count(*) as laps')
+            ->pluck('laps', 'race_id')
             ->map(fn ($count) => (int) $count)
             ->all();
     }
 
     /**
-     * Limit season rows (entries or results, aliased $alias) to birds owned by the season's owner. Rows written
-     * before nested routes were scoped could link one user's bird to another user's season.
+     * Limit race rows (entries or results, aliased $alias, joined to "race") to birds owned by the race's owner.
      */
-    private function ownersRows(\Illuminate\Database\Query\Builder $query, array $tables, string $alias): \Illuminate\Database\Query\Builder
+    private function ownersRows(\Illuminate\Database\Query\Builder $query, string $alias): \Illuminate\Database\Query\Builder
     {
-        $joined = collect($query->joins ?? [])->contains(fn ($join) => str_ends_with((string) $join->table, ' as season'));
-
-        if (! $joined) {
-            $query->join($tables['seasons'].' as season', 'season.id', '=', "{$alias}.".$tables['season_fk']);
-        }
-
         return $query
-            ->join($tables['owners'].' as owner', 'owner.id', '=', 'season.'.$tables['owner_fk'])
             ->join('pigeons as bird', 'bird.id', '=', "{$alias}.pigeon_id")
-            ->whereColumn('bird.user_id', 'owner.user_id');
+            ->whereColumn('bird.user_id', 'race.user_id');
     }
 
     /**
@@ -455,27 +420,26 @@ class MeritSuggester
     }
 
     /**
-     * Clocked in race time: not marked as not arrived, and an arrival time or position recorded.
-     * (Rows added for every entry before a race is flown have neither.)
+     * Home in race time. Basketed birds with no result yet, late birds and birds not home don't count.
      */
     public static function clocked(object $row): bool
     {
-        return ! $row->did_not_arrive && ($row->arrival_time !== null || $row->position !== null);
+        return $row->outcome === FlightOutcome::Home->value;
     }
 
     /**
-     * "Lap 3, Tarlac". A race simply named after its type ("Final", "Hot Spot") is left to the merit's own wording.
+     * "Lap 3, Tarlac". A flight simply named after its type ("Final", "Hot Spot") is left to the merit's own wording.
      */
-    private static function raceLabel(object $row, RaceType $type): string
+    private static function flightLabel(object $row, RaceType $type): string
     {
-        $name = strtolower(str_replace('-', ' ', $row->race_name));
+        $name = strtolower(str_replace('-', ' ', $row->flight_name));
         $point = $row->release_point && ! str_contains($name, strtolower($row->release_point))
             ? $row->release_point
             : null;
         $namedForType = ($type === RaceType::Final && str_contains($name, 'final'))
-            || ($type === RaceType::HotSpot && str_contains($name, 'hot spot'));
+            || ($type === RaceType::HotSpot && (str_contains($name, 'hot spot') || str_contains($name, 'hotspot')));
 
-        return implode(', ', array_filter([$namedForType && $point ? null : $row->race_name, $point]));
+        return implode(', ', array_filter([$namedForType && $point ? null : $row->flight_name, $point]));
     }
 
     private static function place(int $position, mixed $birdsReleased): string

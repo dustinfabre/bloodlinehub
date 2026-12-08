@@ -316,36 +316,28 @@ class Pigeon extends Model
         return $this->belongsTo(Clutch::class);
     }
 
-    // OLR Season Entries
-    public function olrSeasonEntries(): BelongsToMany
+    // The races (one-loft, club, derby, training log) this bird is entered in
+    public function races(): BelongsToMany
     {
-        return $this->belongsToMany(OlrSeason::class, 'olr_season_entries')
-            ->withPivot('id', 'entry_number', 'notes', 'overall_position')
-            ->withTimestamps();
+        return $this->belongsToMany(Race::class, 'race_entries')->withTimestamps();
     }
 
-    // OLR Race Results
-    public function olrRaceResults(): BelongsToMany
+    // Its entry in each race, with where it stands in that race
+    public function raceEntries(): HasMany
     {
-        return $this->belongsToMany(OlrSeasonRace::class, 'olr_race_results')
-            ->withPivot('id', 'position', 'arrival_time', 'speed', 'notes', 'did_not_arrive')
-            ->withTimestamps();
+        return $this->hasMany(RaceEntry::class);
     }
 
-    // Club Season Entries
-    public function clubSeasonEntries(): BelongsToMany
+    // How it did in each flight it was basketed for
+    public function raceResults(): HasMany
     {
-        return $this->belongsToMany(ClubSeason::class, 'club_season_entries')
-            ->withPivot('id', 'entry_number', 'notes', 'overall_position')
-            ->withTimestamps();
+        return $this->hasMany(RaceResult::class);
     }
 
-    // Club Race Results
-    public function clubRaceResults(): BelongsToMany
+    // Prize money and pools it won
+    public function raceWinnings(): HasMany
     {
-        return $this->belongsToMany(ClubSeasonRace::class, 'club_race_results')
-            ->withPivot('id', 'position', 'arrival_time', 'speed', 'notes', 'did_not_arrive')
-            ->withTimestamps();
+        return $this->hasMany(RaceWinning::class);
     }
 
     // Bloodlines (many-to-many with primary flag)

@@ -1,19 +1,17 @@
 import { dashboard } from '@/routes';
-import { index as clubs } from '@/routes/clubs';
 import { index as lineage } from '@/routes/lineage';
 import { index as locations } from '@/routes/locations';
 import { index as loftChecks } from '@/routes/loft-checks';
-import { index as olrRaces } from '@/routes/olr-races';
 import { index as pairingAnalysis } from '@/routes/pairing-analysis';
 import { index as pairings } from '@/routes/pairings';
 import { index as pigeons } from '@/routes/pigeons';
+import { index as races } from '@/routes/races';
 import { index as sales } from '@/routes/sales';
 import type { NavItem } from '@/types';
 import {
     Bird,
     ClipboardCheck,
     DollarSign,
-    Flag,
     FlaskConical,
     GitFork,
     Heart,
@@ -40,8 +38,8 @@ export const mainNavItems: NavItem[] = [
         icon: FlaskConical,
         premium: true,
     },
-    { title: 'OLR Races', href: olrRaces(), icon: Trophy },
-    { title: 'Clubs', href: clubs(), icon: Flag },
+    // One-loft races, club seasons, derbies and the training log
+    { title: 'Races', href: races(), icon: Trophy },
     { title: 'Sales & Auctions', href: sales(), icon: DollarSign },
     { title: 'Locations', href: locations(), icon: MapPin },
 ];

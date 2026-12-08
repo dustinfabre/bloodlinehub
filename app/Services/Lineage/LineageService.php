@@ -132,7 +132,8 @@ class LineageService
     }
 
     /**
-     * Race record per pigeon across OLR and club races.
+     * Race record per pigeon across all its races: flights with a result, flights home in race time, best place and
+     * top-10 places.
      *
      * @param  list<int>  $ids
      * @return array<int, array{flown: int, clocked: int, best: ?int, top10: int}>
@@ -143,43 +144,27 @@ class LineageService
             return [];
         }
 
-        $records = [];
-
-        $sources = [
-            ['olr_race_results', 'olr_season_race_id', 'olr_season_races', 'olr_season_id', 'olr_seasons', 'olr_race_id', 'olr_races'],
-            ['club_race_results', 'club_season_race_id', 'club_season_races', 'club_season_id', 'club_seasons', 'club_id', 'clubs'],
-        ];
-
-        foreach ($sources as [$table, $raceFk, $races, $seasonFk, $seasons, $ownerFk, $owners]) {
-            // Only results in the bird owner's own seasons
-            $rows = DB::table($table.' as result')
-                ->join($races.' as race', 'race.id', '=', "result.{$raceFk}")
-                ->join($seasons.' as season', 'season.id', '=', "race.{$seasonFk}")
-                ->join($owners.' as owner', 'owner.id', '=', "season.{$ownerFk}")
-                ->join('pigeons as bird', 'bird.id', '=', 'result.pigeon_id')
-                ->whereColumn('bird.user_id', 'owner.user_id')
-                ->whereIn('result.pigeon_id', $ids)
-                ->groupBy('result.pigeon_id')
-                ->selectRaw('result.pigeon_id as pigeon_id, count(*) as flown')
-                ->selectRaw('sum(case when result.did_not_arrive = false and (result.arrival_time is not null or result.position is not null) then 1 else 0 end) as clocked')
-                ->selectRaw('min(case when result.did_not_arrive then null else result.position end) as best')
-                ->selectRaw('sum(case when result.did_not_arrive = false and result.position <= 10 then 1 else 0 end) as top10')
-                ->get();
-
-            foreach ($rows as $row) {
-                $record = $records[$row->pigeon_id] ?? ['flown' => 0, 'clocked' => 0, 'best' => null, 'top10' => 0];
-                $best = $row->best !== null ? (int) $row->best : null;
-
-                $records[$row->pigeon_id] = [
-                    'flown' => $record['flown'] + (int) $row->flown,
-                    'clocked' => $record['clocked'] + (int) $row->clocked,
-                    'best' => $record['best'] === null ? $best : ($best === null ? $record['best'] : min($record['best'], $best)),
-                    'top10' => $record['top10'] + (int) $row->top10,
-                ];
-            }
-        }
-
-        return $records;
+        // Only results in the bird owner's own races, and only flights with a result (not just basketed)
+        return DB::table('race_results as result')
+            ->join('race_flights as flight', 'flight.id', '=', 'result.race_flight_id')
+            ->join('races as race', 'race.id', '=', 'flight.race_id')
+            ->join('pigeons as bird', 'bird.id', '=', 'result.pigeon_id')
+            ->whereColumn('bird.user_id', 'race.user_id')
+            ->whereIn('result.pigeon_id', $ids)
+            ->whereNotNull('result.outcome')
+            ->groupBy('result.pigeon_id')
+            ->selectRaw('result.pigeon_id as pigeon_id, count(*) as flown')
+            ->selectRaw("sum(case when result.outcome = 'home' then 1 else 0 end) as clocked")
+            ->selectRaw("min(case when result.outcome = 'home' then result.position end) as best")
+            ->selectRaw("sum(case when result.outcome = 'home' and result.position <= 10 then 1 else 0 end) as top10")
+            ->get()
+            ->mapWithKeys(fn ($row) => [(int) $row->pigeon_id => [
+                'flown' => (int) $row->flown,
+                'clocked' => (int) $row->clocked,
+                'best' => $row->best !== null ? (int) $row->best : null,
+                'top10' => (int) $row->top10,
+            ]])
+            ->all();
     }
 
     /**

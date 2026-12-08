@@ -2,18 +2,19 @@
 
 namespace Tests\Feature;
 
-use App\Models\Club;
-use App\Models\ClubSeason;
-use App\Models\OlrRace;
-use App\Models\OlrSeason;
+use App\Enums\RaceKind;
 use App\Models\Pigeon;
+use App\Models\Race;
+use App\Models\RaceEntry;
+use App\Models\RaceFlight;
+use App\Models\RaceOrganizer;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
 
 /**
- * Nested OLR and club routes: a season, race, event or pigeon in the URL must belong to the race/club/season
- * before it. Using your own race or club with another user's season (or bird) used to reach their data.
+ * Race routes: a race must be the user's own, and a flight, bird or win in the URL must belong to the race before
+ * it. Using your own race with another race's flight (or another user's bird) must not reach it.
  */
 class NestedRouteScopingTest extends TestCase
 {
@@ -36,185 +37,204 @@ class NestedRouteScopingTest extends TestCase
         return Pigeon::create(['user_id' => $owner->id, 'status' => 'racing', 'ring_number' => $ring]);
     }
 
-    /**
-     * @return array{0: OlrRace, 1: OlrSeason}
-     */
-    private function olr(User $owner): array
+    private function race(User $owner, RaceKind $kind = RaceKind::Club, string $name = 'Season'): Race
     {
-        $race = OlrRace::create(['user_id' => $owner->id, 'name' => "OLR of {$owner->id}"]);
-
-        return [$race, $race->seasons()->create(['name' => 'Season', 'year' => 2025, 'status' => 'active'])];
+        return Race::create(['user_id' => $owner->id, 'kind' => $kind, 'name' => $name, 'year' => 2026, 'status' => 'active']);
     }
 
-    /**
-     * @return array{0: Club, 1: ClubSeason}
-     */
-    private function club(User $owner): array
+    private function flight(Race $race, string $name = 'Race 1'): RaceFlight
     {
-        $club = Club::create(['user_id' => $owner->id, 'name' => "Club of {$owner->id}"]);
-
-        return [$club, $club->seasons()->create(['name' => 'Season', 'year' => 2025, 'status' => 'active'])];
+        return $race->flights()->create(['name' => $name, 'type' => 'regular', 'distance_unit' => 'km', 'sequence' => 1]);
     }
 
-    public function test_another_users_olr_season_cannot_be_reached_through_my_race(): void
+    private function enter(Race $race, Pigeon $pigeon, array $attributes = []): RaceEntry
     {
-        [$myRace] = $this->olr($this->me);
-        [, $theirSeason] = $this->olr($this->victim);
+        return RaceEntry::create(['race_id' => $race->id, 'pigeon_id' => $pigeon->id, 'status' => 'flying', ...$attributes]);
+    }
+
+    public function test_another_users_race_cannot_be_reached(): void
+    {
+        $theirs = $this->race($this->victim);
+        $flight = $this->flight($theirs);
         $theirBird = $this->pigeon($this->victim, 'THEIRS');
-        $theirSeason->entries()->attach($theirBird->id, ['notes' => 'private']);
+        $this->enter($theirs, $theirBird, ['notes' => 'private']);
+        $winning = $theirs->winnings()->create(['pigeon_id' => $theirBird->id, 'amount' => 500]);
 
         $this->actingAs($this->me);
 
-        $this->get(route('olr-races.seasons.show', [$myRace, $theirSeason]))->assertNotFound();
-        $this->get(route('olr-races.seasons.edit', [$myRace, $theirSeason]))->assertNotFound();
-        $this->patch(route('olr-races.seasons.update', [$myRace, $theirSeason]), [
-            'name' => 'Hacked', 'year' => 2025, 'status' => 'cancelled',
-        ])->assertNotFound();
-        $this->patch(route('olr-races.seasons.entries.update', [$myRace, $theirSeason, $theirBird]), ['status' => 'deceased'])
-            ->assertNotFound();
-        $this->delete(route('olr-races.seasons.entries.destroy', [$myRace, $theirSeason, $theirBird]))->assertNotFound();
-        $this->post(route('olr-races.seasons.races.store', [$myRace, $theirSeason]), ['name' => 'X', 'distance_unit' => 'km'])
-            ->assertNotFound();
-        $this->delete(route('olr-races.seasons.destroy', [$myRace, $theirSeason]))->assertNotFound();
+        $this->get(route('races.show', $theirs))->assertForbidden();
+        $this->get(route('races.edit', $theirs))->assertForbidden();
+        $this->patch(route('races.update', $theirs), ['name' => 'Hacked', 'status' => 'cancelled'])->assertForbidden();
+        $this->get(route('races.flights.results', [$theirs, $flight]))->assertForbidden();
+        $this->post(route('races.flights.results.store', [$theirs, $flight]), ['birds' => [], 'final' => true])->assertForbidden();
+        $this->post(route('races.flights.store', $theirs), ['name' => 'X', 'type' => 'regular'])->assertForbidden();
+        $this->patch(route('races.flights.update', [$theirs, $flight]), ['name' => 'X', 'type' => 'regular'])->assertForbidden();
+        $this->delete(route('races.flights.destroy', [$theirs, $flight]))->assertForbidden();
+        $this->patch(route('races.entries.update', [$theirs, $theirBird]), ['status' => 'dead'])->assertForbidden();
+        $this->patch(route('races.entries.status', $theirs), ['pigeon_ids' => [$theirBird->id], 'status' => 'lost'])->assertForbidden();
+        $this->post(route('races.entries.snooze', $theirs), ['pigeon_ids' => [$theirBird->id]])->assertForbidden();
+        $this->delete(route('races.entries.destroy', [$theirs, $theirBird]))->assertForbidden();
+        $this->post(route('races.winnings.store', $theirs), ['pigeon_id' => $theirBird->id, 'amount' => 1])->assertForbidden();
+        $this->delete(route('races.winnings.destroy', [$theirs, $winning]))->assertForbidden();
+        $this->delete(route('races.destroy', $theirs))->assertForbidden();
 
-        $this->assertSame('Season', $theirSeason->fresh()->name);
+        $this->assertSame('Season', $theirs->fresh()->name);
+        $this->assertSame('Race 1', $flight->fresh()->name);
+        $this->assertSame('flying', RaceEntry::sole()->status->value);
         $this->assertSame('racing', $theirBird->fresh()->status);
-        $this->assertSame(1, $theirSeason->entries()->count());
-        $this->assertSame(0, $theirSeason->races()->count());
+        $this->assertSame(1, $theirs->winnings()->count());
+        $this->assertSame(1, $theirs->flights()->count());
     }
 
-    public function test_another_users_bird_cannot_be_changed_through_my_season(): void
+    public function test_recording_a_training_never_uses_another_users_log(): void
     {
-        [$myRace, $mySeason] = $this->olr($this->me);
-        [$myClub, $myClubSeason] = $this->club($this->me);
+        $theirLog = $this->race($this->victim, RaceKind::Training, 'Their tosses');
+
+        $this->actingAs($this->me)->post(route('races.training'), ['race_id' => $theirLog->id])->assertRedirect();
+
+        $this->assertSame(0, $theirLog->flights()->count());
+        $mine = Race::where('user_id', $this->me->id)->sole();
+        $this->assertSame(RaceKind::Training, $mine->kind);
+        $this->assertSame(1, $mine->flights()->count());
+    }
+
+    public function test_a_flight_from_another_race_cannot_be_reached(): void
+    {
+        $mine = $this->race($this->me);
+        $myOtherRace = $this->race($this->me, name: 'Other');
+        $myOtherFlight = $this->flight($myOtherRace, 'Elsewhere');
+        $theirFlight = $this->flight($this->race($this->victim), 'Theirs');
+
+        $this->actingAs($this->me);
+
+        foreach ([$myOtherFlight, $theirFlight] as $flight) {
+            $this->get(route('races.flights.results', [$mine, $flight]))->assertNotFound();
+            $this->post(route('races.flights.results.store', [$mine, $flight]), ['birds' => [], 'final' => true])->assertNotFound();
+            $this->patch(route('races.flights.update', [$mine, $flight]), ['name' => 'Moved', 'type' => 'regular'])->assertNotFound();
+            $this->delete(route('races.flights.destroy', [$mine, $flight]))->assertNotFound();
+        }
+
+        $this->assertSame('Elsewhere', $myOtherFlight->fresh()->name);
+        $this->assertSame('Theirs', $theirFlight->fresh()->name);
+        $this->get(route('races.flights.results', [$myOtherRace, $myOtherFlight]))->assertOk();
+    }
+
+    public function test_another_users_bird_cannot_be_changed_or_entered_through_my_race(): void
+    {
+        $mine = $this->race($this->me);
+        $flight = $this->flight($mine);
         $theirBird = $this->pigeon($this->victim, 'THEIRS');
 
         $this->actingAs($this->me);
 
-        $this->patch(route('olr-races.seasons.entries.update', [$myRace, $mySeason, $theirBird]), ['status' => 'deceased'])
-            ->assertNotFound();
-        $this->patch(route('clubs.seasons.entries.update', [$myClub, $myClubSeason, $theirBird]), ['status' => 'missing'])
-            ->assertNotFound();
+        $this->patch(route('races.entries.update', [$mine, $theirBird]), ['status' => 'dead'])->assertNotFound();
+        $this->delete(route('races.entries.destroy', [$mine, $theirBird]))->assertNotFound();
+        $this->post(route('races.entries.store', $mine), ['pigeon_ids' => [$theirBird->id]])->assertSessionHasErrors('pigeon_ids.0');
+        $this->post(route('races.flights.results.store', [$mine, $flight]), [
+            'final' => true,
+            'birds' => [['pigeon_id' => $theirBird->id, 'outcome' => 'home', 'position' => 1]],
+        ])->assertSessionHasErrors('birds');
+        $this->post(route('races.winnings.store', $mine), ['pigeon_id' => $theirBird->id, 'amount' => 100])
+            ->assertSessionHasErrors('pigeon_id');
 
         $this->assertSame('racing', $theirBird->fresh()->status);
+        $this->assertSame(0, RaceEntry::count());
+        $this->assertSame(0, $flight->results()->count());
     }
 
-    public function test_a_race_from_another_season_cannot_be_reached(): void
+    public function test_bulk_changes_only_touch_birds_entered_in_that_race(): void
     {
-        [$myRace, $mySeason] = $this->olr($this->me);
-        [, $theirSeason] = $this->olr($this->victim);
-        $theirLap = $theirSeason->races()->create(['name' => 'Their lap', 'distance_unit' => 'km']);
-        $otherSeasonOfMine = $myRace->seasons()->create(['name' => 'Other', 'year' => 2024, 'status' => 'active']);
-        $myOtherLap = $otherSeasonOfMine->races()->create(['name' => 'My lap', 'distance_unit' => 'km']);
+        $mine = $this->race($this->me);
+        $myOther = $this->race($this->me, name: 'Other');
+        $entered = $this->pigeon($this->me, 'ENTERED');
+        $elsewhere = $this->pigeon($this->me, 'ELSEWHERE');
+        $this->enter($mine, $entered);
+        $this->enter($myOther, $elsewhere);
 
-        $this->actingAs($this->me);
-
-        $this->get(route('olr-races.seasons.races.show', [$myRace, $mySeason, $theirLap]))->assertNotFound();
-        $this->delete(route('olr-races.seasons.races.destroy', [$myRace, $mySeason, $theirLap]))->assertNotFound();
-        // Even my own race, under the wrong season of mine
-        $this->get(route('olr-races.seasons.races.show', [$myRace, $mySeason, $myOtherLap]))->assertNotFound();
-        $this->get(route('olr-races.seasons.races.show', [$myRace, $otherSeasonOfMine, $myOtherLap]))->assertOk();
-
-        $this->assertNotNull($theirLap->fresh());
-    }
-
-    public function test_results_are_scoped_to_the_birds_in_that_race(): void
-    {
-        [$myRace, $mySeason] = $this->olr($this->me);
-        $lap = $mySeason->races()->create(['name' => 'Lap 1', 'distance_unit' => 'km']);
-        $flown = $this->pigeon($this->me, 'FLOWN');
-        $notFlown = $this->pigeon($this->me, 'NOT-FLOWN');
-        $mySeason->entries()->attach([$flown->id, $notFlown->id]);
-        $lap->results()->attach($flown->id, ['position' => 3, 'did_not_arrive' => false]);
-
-        $this->actingAs($this->me);
-
-        $this->patch(route('olr-races.seasons.races.results.update', [$myRace, $mySeason, $lap, $notFlown]), ['position' => 1])
-            ->assertNotFound();
-        $this->patch(route('olr-races.seasons.races.results.update', [$myRace, $mySeason, $lap, $flown]), ['position' => 1])
+        $this->actingAs($this->me)
+            ->patch(route('races.entries.status', $mine), ['pigeon_ids' => [$entered->id, $elsewhere->id], 'status' => 'lost'])
             ->assertRedirect();
 
-        $this->assertSame(1, (int) $lap->results()->first()->pivot->position);
+        $this->assertSame('lost', $mine->entries()->sole()->status->value);
+        $this->assertSame('flying', $myOther->entries()->sole()->status->value);
+        $this->assertSame('missing', $entered->fresh()->status);
+        $this->assertSame('racing', $elsewhere->fresh()->status);
+    }
+
+    public function test_a_win_or_flight_from_another_race_cannot_be_used(): void
+    {
+        $mine = $this->race($this->me);
+        $myOther = $this->race($this->me, name: 'Other');
+        $bird = $this->pigeon($this->me, 'MINE');
+        $this->enter($mine, $bird);
+        $this->enter($myOther, $bird);
+        $otherFlight = $this->flight($myOther);
+        $otherWin = $myOther->winnings()->create(['pigeon_id' => $bird->id, 'amount' => 300]);
+
+        $this->actingAs($this->me);
+
+        $this->delete(route('races.winnings.destroy', [$mine, $otherWin]))->assertNotFound();
+        $this->post(route('races.winnings.store', $mine), ['pigeon_id' => $bird->id, 'race_flight_id' => $otherFlight->id, 'amount' => 50])
+            ->assertSessionHasErrors('race_flight_id');
+
+        $this->assertNotNull($otherWin->fresh());
+        $this->assertSame(0, $mine->winnings()->count());
+    }
+
+    public function test_only_birds_entered_in_the_race_can_be_reached(): void
+    {
+        $mine = $this->race($this->me);
+        $notEntered = $this->pigeon($this->me, 'NOT-ENTERED');
+
+        $this->actingAs($this->me)
+            ->patch(route('races.entries.update', [$mine, $notEntered]), ['overall_position' => 1])
+            ->assertNotFound();
     }
 
     public function test_entries_still_work_for_my_own_birds(): void
     {
-        [$myRace, $mySeason] = $this->olr($this->me);
+        $mine = $this->race($this->me);
         $bird = $this->pigeon($this->me, 'MINE');
-        $mySeason->entries()->attach($bird->id);
+        $this->enter($mine, $bird);
 
         $this->actingAs($this->me)
-            ->patch(route('olr-races.seasons.entries.update', [$myRace, $mySeason, $bird]), ['overall_position' => 4])
+            ->patch(route('races.entries.update', [$mine, $bird]), ['overall_position' => 4])
             ->assertRedirect();
+        $this->assertSame(4, $mine->entries()->sole()->overall_position);
+
         $this->actingAs($this->me)
-            ->delete(route('olr-races.seasons.entries.destroy', [$myRace, $mySeason, $bird]))
+            ->delete(route('races.entries.destroy', [$mine, $bird]))
             ->assertRedirect();
 
-        $this->assertSame(0, $mySeason->entries()->count());
+        $this->assertSame(0, $mine->entries()->count());
     }
 
-    public function test_another_users_club_season_event_and_race_cannot_be_reached(): void
+    public function test_another_users_organizer_cannot_be_changed_or_used(): void
     {
-        [$myClub, $mySeason] = $this->club($this->me);
-        [, $theirSeason] = $this->club($this->victim);
-        $theirEvent = $theirSeason->events()->create(['name' => 'Their event']);
-        $theirRace = $theirSeason->races()->create(['name' => 'Their race', 'distance_unit' => 'km']);
-        $theirBird = $this->pigeon($this->victim, 'THEIRS');
-        $theirEvent->entries()->attach($theirBird->id);
+        $theirs = RaceOrganizer::create(['user_id' => $this->victim->id, 'kind' => 'club', 'name' => 'Their club']);
 
         $this->actingAs($this->me);
 
-        $this->get(route('clubs.seasons.show', [$myClub, $theirSeason]))->assertNotFound();
-        $this->get(route('clubs.seasons.events.show', [$myClub, $theirSeason, $theirEvent]))->assertNotFound();
-        $this->get(route('clubs.seasons.events.show', [$myClub, $mySeason, $theirEvent]))->assertNotFound();
-        $this->delete(route('clubs.seasons.events.entries.destroy', [$myClub, $mySeason, $theirEvent, $theirBird]))
-            ->assertNotFound();
-        $this->get(route('clubs.seasons.races.show', [$myClub, $mySeason, $theirRace]))->assertNotFound();
-        $this->delete(route('clubs.seasons.races.destroy', [$myClub, $mySeason, $theirRace]))->assertNotFound();
+        $this->patch(route('races.organizers.update', $theirs), ['name' => 'Hacked'])->assertForbidden();
+        $this->delete(route('races.organizers.destroy', $theirs))->assertForbidden();
+        $this->post(route('races.store'), ['kind' => 'club', 'name' => 'Mine', 'race_organizer_id' => $theirs->id])
+            ->assertSessionHasErrors('race_organizer_id');
 
-        $this->assertSame(1, $theirEvent->entries()->count());
-        $this->assertNotNull($theirRace->fresh());
+        $this->assertSame('Their club', $theirs->fresh()->name);
+        $this->assertSame(0, Race::count());
     }
 
-    public function test_club_results_and_events_are_scoped(): void
+    public function test_my_own_race_pages_still_open(): void
     {
-        [$myClub, $mySeason] = $this->club($this->me);
-        $otherSeasonOfMine = $myClub->seasons()->create(['name' => 'Other', 'year' => 2024, 'status' => 'active']);
-        $eventInOther = $otherSeasonOfMine->events()->create(['name' => 'Elsewhere']);
-        $race = $mySeason->races()->create(['name' => 'Race 1', 'distance_unit' => 'km']);
-        $flown = $this->pigeon($this->me, 'FLOWN');
-        $notFlown = $this->pigeon($this->me, 'NOT-FLOWN');
-        $mySeason->entries()->attach([$flown->id, $notFlown->id]);
-        $race->results()->attach($flown->id, ['position' => 2, 'did_not_arrive' => false]);
+        $mine = $this->race($this->me);
+        $flight = $this->flight($mine);
 
         $this->actingAs($this->me);
 
-        $this->patch(route('clubs.seasons.races.results.update', [$myClub, $mySeason, $race, $notFlown]), ['position' => 1])
-            ->assertNotFound();
-        $this->delete(route('clubs.seasons.races.results.destroy', [$myClub, $mySeason, $race, $notFlown]))
-            ->assertNotFound();
-        $this->patch(route('clubs.seasons.events.update', [$myClub, $mySeason, $eventInOther]), ['name' => 'Moved'])
-            ->assertNotFound();
-        $this->delete(route('clubs.seasons.events.destroy', [$myClub, $mySeason, $eventInOther]))
-            ->assertNotFound();
-
-        $this->delete(route('clubs.seasons.races.results.destroy', [$myClub, $mySeason, $race, $flown]))
-            ->assertRedirect();
-
-        $this->assertSame(0, $race->results()->count());
-        $this->assertSame('Elsewhere', $eventInOther->fresh()->name);
-    }
-
-    public function test_my_own_nested_club_pages_still_open(): void
-    {
-        [$myClub, $mySeason] = $this->club($this->me);
-        $event = $mySeason->events()->create(['name' => 'Basketing']);
-        $race = $mySeason->races()->create(['name' => 'Race 1', 'distance_unit' => 'km']);
-
-        $this->actingAs($this->me);
-
-        $this->get(route('clubs.seasons.show', [$myClub, $mySeason]))->assertOk();
-        $this->get(route('clubs.seasons.events.show', [$myClub, $mySeason, $event]))->assertOk();
-        $this->get(route('clubs.seasons.races.show', [$myClub, $mySeason, $race]))->assertOk();
+        $this->get(route('races.index'))->assertOk();
+        $this->get(route('races.show', $mine))->assertOk();
+        $this->get(route('races.edit', $mine))->assertOk();
+        $this->get(route('races.flights.results', [$mine, $flight]))->assertOk();
+        $this->get(route('races.organizers.index'))->assertOk();
     }
 }

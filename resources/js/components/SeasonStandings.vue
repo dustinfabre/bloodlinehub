@@ -22,16 +22,20 @@ interface Entry {
     id: number;
     name: string | null;
     ring_number: string | null;
-    personal_number: string | null;
+    personal_number?: string | null;
 }
 
 const props = defineProps<{
     entries: Entry[];
     standings: Record<number, SeasonStanding>;
     seasonStatus: string;
-    // PATCH target for an entry, e.g. /olr-races/1/seasons/2/entries/{id}
+    // PATCH target for an entry, e.g. /races/1/entries/{pigeon}
     entryUrl: (pigeonId: number) => string;
+    // What the race calls its flights: "flight" or "lap"
+    flightWord?: string;
 }>();
+
+const word = computed(() => (props.flightWord ?? 'flight').toLowerCase());
 
 const { add, skip, busy } = useMeritSuggestions();
 const { success, error } = useToast();
@@ -85,6 +89,7 @@ const saveOverall = (pigeonId: number, raw: string, current: number | null) => {
         { overall_position: value },
         {
             preserveScroll: true,
+            preserveState: true,
             onSuccess: () => success('Overall position saved'),
         },
     );
@@ -103,8 +108,9 @@ const saveOverall = (pigeonId: number, raw: string, current: number | null) => {
                         Standings &amp; merits
                     </CardTitle>
                     <CardDescription>
-                        Laps clocked, best position and overall standing. Merits
-                        are suggested from these results.
+                        {{ word[0].toUpperCase() + word.slice(1) }}s clocked,
+                        best position and overall standing. Merits are suggested
+                        from these results.
                     </CardDescription>
                 </div>
                 <Button
@@ -131,13 +137,12 @@ const saveOverall = (pigeonId: number, raw: string, current: number | null) => {
                 <Info class="mt-0.5 size-4 shrink-0 text-gold" />
                 <p>
                     <template v-if="seasonStatus !== 'completed'">
-                        Superset and Finisher are suggested once the season is
-                        marked <strong>completed</strong>.
+                        Superset and Finisher are suggested once the race is
+                        marked <strong>finished</strong>.
                     </template>
-                    Set each race's type (hot spot, final) and birds released on
-                    the race page for Final, Hot Spot and Prize Winner
-                    suggestions. Enter an overall position of 1–10 for Overall
-                    Winner.
+                    Set each {{ word }}'s type (hot spot, final) and the birds
+                    released for Final, Hot Spot and Prize Winner suggestions.
+                    Enter an overall position of 1–10 for Overall Winner.
                 </p>
             </div>
 
@@ -159,12 +164,14 @@ const saveOverall = (pigeonId: number, raw: string, current: number | null) => {
                                 Clocked {{ standing.clocked }}/{{
                                     standing.laps
                                 }}
-                                {{ standing.laps === 1 ? 'lap' : 'laps' }}
+                                {{ standing.laps === 1 ? word : `${word}s` }}
                                 <template v-if="standing.best">
                                     · best {{ ordinal(standing.best) }}
                                 </template>
                             </template>
-                            <template v-else>No laps recorded yet</template>
+                            <template v-else
+                                >No {{ word }}s recorded yet</template
+                            >
                         </p>
                     </div>
 

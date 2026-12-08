@@ -76,7 +76,7 @@ class PremiumFeaturesTest extends TestCase
 
     public function test_free_accounts_keep_the_free_sections(): void
     {
-        foreach (['pigeons.index', 'pairings.index', 'lineage.index', 'locations.index', 'olr-races.index', 'clubs.index', 'sales.index'] as $route) {
+        foreach (['pigeons.index', 'pairings.index', 'lineage.index', 'locations.index', 'races.index', 'sales.index'] as $route) {
             $this->actingAs($this->free)->get(route($route))->assertOk();
         }
     }

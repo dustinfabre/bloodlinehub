@@ -3,8 +3,8 @@
 namespace Tests\Feature;
 
 use App\Models\Location;
-use App\Models\OlrRace;
 use App\Models\Pigeon;
+use App\Models\RaceOrganizer;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Inertia\Testing\AssertableInertia as Assert;
@@ -173,8 +173,8 @@ class LocationPigeonsTest extends TestCase
 
     public function test_a_one_loft_race_location_cannot_be_a_breeding_location(): void
     {
-        $race = OlrRace::create(['user_id' => $this->user->id, 'name' => 'Derby']);
-        $location = $this->location('Derby', ['type' => 'olr', 'olr_race_id' => $race->id]);
+        $organizer = RaceOrganizer::create(['user_id' => $this->user->id, 'kind' => 'one_loft', 'name' => 'Derby']);
+        $location = $organizer->loftLocation();
 
         $this->actingAs($this->user)
             ->patch(route('locations.update', $location), ['name' => 'Derby', 'is_breeding' => true])

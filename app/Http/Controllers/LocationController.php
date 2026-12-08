@@ -42,7 +42,7 @@ class LocationController extends Controller
             ->map(fn (Pigeon $pigeon) => [...$pigeon->searchSummary(), 'status' => $pigeon->status]);
 
         return Inertia::render('locations/Show', [
-            'location' => $location->only(['id', 'name', 'type', 'is_breeding', 'description', 'olr_race_id']),
+            'location' => $location->only(['id', 'name', 'type', 'is_breeding', 'description', 'race_organizer_id']),
             'pigeons' => $pigeons,
             // Birds in the loft that are not here yet, for the add picker. Loaded only when the picker opens.
             'candidates' => Inertia::optional(fn () => Pigeon::where('user_id', $user->id)

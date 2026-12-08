@@ -13,7 +13,7 @@ class Location extends Model
         'name',
         'type',
         'is_breeding',
-        'olr_race_id',
+        'race_organizer_id',
         'description',
     ];
 
@@ -26,9 +26,12 @@ class Location extends Model
         return $this->belongsTo(User::class);
     }
 
-    public function olrRace(): BelongsTo
+    /**
+     * The one-loft organizer whose loft this is (OLR locations only).
+     */
+    public function organizer(): BelongsTo
     {
-        return $this->belongsTo(OlrRace::class);
+        return $this->belongsTo(RaceOrganizer::class, 'race_organizer_id');
     }
 
     public function pigeons(): HasMany

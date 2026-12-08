@@ -20,6 +20,7 @@ export const useMeritSuggestions = () => {
             { keys },
             {
                 preserveScroll: true,
+                preserveState: true,
                 onStart: () => (busy.value = busyKey),
                 onFinish: () => (busy.value = null),
                 onSuccess: () => success(done),

@@ -2,9 +2,10 @@
 
 namespace Tests\Feature;
 
-use App\Models\Club;
 use App\Models\Pairing;
 use App\Models\Pigeon;
+use App\Models\Race;
+use App\Models\RaceEntry;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Inertia\Testing\AssertableInertia as Assert;
@@ -117,23 +118,38 @@ class InLoftPickersTest extends TestCase
             ));
     }
 
-    public function test_club_events_only_offer_team_birds_still_in_the_loft(): void
+    public function test_new_races_only_offer_birds_in_the_loft(): void
     {
-        $club = Club::create(['user_id' => $this->user->id, 'name' => 'Club']);
-        $season = $club->seasons()->create(['name' => 'Season', 'year' => 2026, 'status' => 'active']);
-        $event = $season->events()->create(['name' => 'Derby']);
-        $season->entries()->attach([
-            $this->pigeon('TEAM-RACING', 'racing')->id,
-            $this->pigeon('TEAM-MISSING', 'missing')->id,
-            $this->pigeon('TEAM-DECEASED', 'deceased')->id,
-        ]);
+        $this->birdOfEveryStatus('R-');
 
         $this->actingAs($this->user)
-            ->get(route('clubs.seasons.events.show', [$club, $season, $event]))
+            ->get(route('races.create'))
             ->assertOk()
             ->assertInertia(fn (Assert $page) => $this->assertSame(
-                ['TEAM-RACING'],
-                $this->rings($page->toArray()['props']['availablePigeons']),
+                ['R-BREEDING', 'R-INJURED', 'R-RACING', 'R-STOCK'],
+                $this->rings($page->toArray()['props']['pigeons']),
             ));
+    }
+
+    public function test_adding_birds_to_a_race_offers_loft_birds_not_entered_yet(): void
+    {
+        $race = Race::create(['user_id' => $this->user->id, 'kind' => 'club', 'name' => 'Season', 'year' => 2026, 'status' => 'active']);
+        $entered = $this->pigeon('TEAM-RACING', 'racing');
+        RaceEntry::create(['race_id' => $race->id, 'pigeon_id' => $entered->id, 'status' => 'flying']);
+        $this->pigeon('SPARE-RACING', 'racing');
+        $this->pigeon('SPARE-MISSING', 'missing');
+        $this->pigeon('SPARE-DECEASED', 'deceased');
+
+        // Loaded only when the picker opens (a partial reload)
+        $this->actingAs($this->user)
+            ->get(route('races.show', $race))
+            ->assertInertia(fn (Assert $page) => $page->missing('candidates'));
+
+        $this->actingAs($this->user)
+            ->get(route('races.show', $race))
+            ->assertInertia(fn (Assert $page) => $page->reloadOnly('candidates', fn (Assert $reload) => $this->assertSame(
+                ['SPARE-RACING'],
+                $this->rings($reload->toArray()['props']['candidates']),
+            )));
     }
 }

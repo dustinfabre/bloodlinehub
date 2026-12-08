@@ -12,8 +12,11 @@ use Illuminate\Support\Facades\DB;
  * bloodline links, sale listings) and clears foreign clutch references. Pairings made from another user's birds
  * are only listed: they belong to the user who made them, so review them before deleting.
  *
- * Not detectable: seasons renamed or races/events created inside another user's season (those rows have no
- * record of who changed them).
+ * Race rows are checked in the race tables (races, flights, entries, results, winnings). The old OLR and club tables
+ * they were copied from are only kept as a backup and are not checked.
+ *
+ * Not detectable: races renamed or flights created inside another user's race (those rows have no record of who
+ * changed them).
  */
 class FindCrossUserRows extends Command
 {
@@ -78,31 +81,29 @@ class FindCrossUserRows extends Command
      */
     private function checks(): array
     {
-        $seasonLinks = [
-            'OLR season entries' => ['olr_season_entries', null, 'olr_season_id', 'olr_seasons', 'olr_race_id', 'olr_races'],
-            'OLR race results' => ['olr_race_results', ['olr_season_race_id', 'olr_season_races', 'olr_season_id'], null, 'olr_seasons', 'olr_race_id', 'olr_races'],
-            'Club season entries' => ['club_season_entries', null, 'club_season_id', 'club_seasons', 'club_id', 'clubs'],
-            'Club race results' => ['club_race_results', ['club_season_race_id', 'club_season_races', 'club_season_id'], null, 'club_seasons', 'club_id', 'clubs'],
+        // A bird in another user's race: [table, how the row reaches its race]
+        $raceLinks = [
+            'Race entries' => ['race_entries', null],
+            'Race results' => ['race_results', 'race_flight_id'],
+            'Race winnings' => ['race_winnings', null],
         ];
 
         $checks = [];
 
-        foreach ($seasonLinks as $name => [$table, $race, $seasonFk, $seasons, $ownerFk, $owners]) {
-            $query = function () use ($table, $race, $seasonFk, $seasons, $ownerFk, $owners) {
+        foreach ($raceLinks as $name => [$table, $flightFk]) {
+            $query = function () use ($table, $flightFk) {
                 $query = DB::table("{$table} as link")->select('link.id');
 
-                if ($race) {
-                    [$raceFk, $races, $raceSeasonFk] = $race;
-                    $query->join("{$races} as race", 'race.id', '=', "link.{$raceFk}")
-                        ->join("{$seasons} as season", 'season.id', '=', "race.{$raceSeasonFk}");
+                if ($flightFk) {
+                    $query->join('race_flights as flight', 'flight.id', '=', "link.{$flightFk}")
+                        ->join('races as race', 'race.id', '=', 'flight.race_id');
                 } else {
-                    $query->join("{$seasons} as season", 'season.id', '=', "link.{$seasonFk}");
+                    $query->join('races as race', 'race.id', '=', 'link.race_id');
                 }
 
                 return $query
-                    ->join("{$owners} as owner", 'owner.id', '=', "season.{$ownerFk}")
                     ->join('pigeons as bird', 'bird.id', '=', 'link.pigeon_id')
-                    ->whereColumn('bird.user_id', '!=', 'owner.user_id');
+                    ->whereColumn('bird.user_id', '!=', 'race.user_id');
             };
 
             $checks[$name] = [
@@ -112,16 +113,13 @@ class FindCrossUserRows extends Command
             ];
         }
 
-        $checks['Club event entries'] = [
-            'query' => fn () => DB::table('club_season_event_entries as link')
-                ->select('link.id')
-                ->join('club_season_events as event', 'event.id', '=', 'link.club_season_event_id')
-                ->join('club_seasons as season', 'season.id', '=', 'event.club_season_id')
-                ->join('clubs as owner', 'owner.id', '=', 'season.club_id')
-                ->join('pigeons as bird', 'bird.id', '=', 'link.pigeon_id')
-                ->whereColumn('bird.user_id', '!=', 'owner.user_id'),
-            'action' => 'delete',
-            'fix' => fn (array $ids) => DB::table('club_season_event_entries')->whereIn('id', $ids)->delete(),
+        $checks['Races run by another user\'s organizer'] = [
+            'query' => fn () => DB::table('races as race')
+                ->select('race.id')
+                ->join('race_organizers as organizer', 'organizer.id', '=', 'race.race_organizer_id')
+                ->whereColumn('organizer.user_id', '!=', 'race.user_id'),
+            'action' => 'clear organizer',
+            'fix' => fn (array $ids) => DB::table('races')->whereIn('id', $ids)->update(['race_organizer_id' => null]),
         ];
 
         $checks['Bloodline links'] = [

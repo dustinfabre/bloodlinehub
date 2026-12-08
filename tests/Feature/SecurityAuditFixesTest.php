@@ -5,9 +5,10 @@ namespace Tests\Feature;
 use App\Enums\MeritType;
 use App\Models\Bloodline;
 use App\Models\Clutch;
-use App\Models\OlrRace;
 use App\Models\Pairing;
 use App\Models\Pigeon;
+use App\Models\Race;
+use App\Models\RaceEntry;
 use App\Models\User;
 use App\Services\ImageUploadService;
 use App\Services\Lineage\LineageService;
@@ -19,7 +20,7 @@ use Tests\TestCase;
 
 /**
  * Cross-user access found in the security audit: pairings, clutches, pedigree image removal, bloodline and clutch
- * ids on pigeons, and race rows that link one user's bird to another user's season.
+ * ids on pigeons, and race rows that link one user's bird to another user's race.
  */
 class SecurityAuditFixesTest extends TestCase
 {
@@ -206,28 +207,26 @@ class SecurityAuditFixesTest extends TestCase
         $this->assertInstanceOf(Clutch::class, Pigeon::where('ring_number', 'CHICK')->sole()->clutch);
     }
 
-    public function test_results_planted_in_another_users_season_are_ignored(): void
+    public function test_results_planted_in_another_users_race_are_ignored(): void
     {
-        // Rows like these could be written before nested routes were scoped: my bird in the victim's season
-        $theirRace = OlrRace::create(['user_id' => $this->victim->id, 'name' => 'Their OLR']);
-        $theirSeason = $theirRace->seasons()->create(['name' => 'Their season', 'year' => 2025, 'status' => 'completed']);
+        // Rows like these could be written before nested routes were scoped: my bird in the victim's race
+        $theirRace = Race::create(['user_id' => $this->victim->id, 'kind' => 'one_loft', 'name' => 'Their OLR', 'year' => 2025, 'status' => 'completed']);
         $myBird = $this->pigeon($this->me, 'MINE');
-        $theirSeason->entries()->attach($myBird->id, ['overall_position' => 1]);
-        foreach (['Lap 1', 'Lap 2'] as $name) {
-            $theirSeason->races()->create(['name' => $name, 'distance_unit' => 'km'])
-                ->results()->attach($myBird->id, ['position' => 1, 'arrival_time' => '10:00:00', 'did_not_arrive' => false]);
+        RaceEntry::create(['race_id' => $theirRace->id, 'pigeon_id' => $myBird->id, 'status' => 'flying', 'overall_position' => 1]);
+        foreach (['Lap 1', 'Lap 2'] as $sequence => $name) {
+            $theirRace->flights()->create(['name' => $name, 'type' => 'regular', 'distance_unit' => 'km', 'sequence' => $sequence + 1])
+                ->results()->create(['pigeon_id' => $myBird->id, 'outcome' => 'home', 'position' => 1, 'arrival_time' => '10:00:00']);
         }
 
         $this->assertSame([], app(MeritSuggester::class)->forPigeons($this->me->id, [$myBird->id]));
         $this->assertSame([], app(LineageService::class)->raceRecords([$myBird->id]));
-        $this->assertSame([], app(MeritSuggester::class)->season('olr', $theirSeason->id));
+        $this->assertSame([], app(MeritSuggester::class)->season($theirRace->id));
 
-        // The same results in my own season still count
-        $myRace = OlrRace::create(['user_id' => $this->me->id, 'name' => 'My OLR']);
-        $mySeason = $myRace->seasons()->create(['name' => 'Mine', 'year' => 2025, 'status' => 'active']);
-        $mySeason->entries()->attach($myBird->id);
-        $mySeason->races()->create(['name' => 'Lap 1', 'distance_unit' => 'km'])
-            ->results()->attach($myBird->id, ['position' => 1, 'arrival_time' => '10:00:00', 'did_not_arrive' => false]);
+        // The same results in my own race still count
+        $myRace = Race::create(['user_id' => $this->me->id, 'kind' => 'one_loft', 'name' => 'My OLR', 'year' => 2025, 'status' => 'active']);
+        RaceEntry::create(['race_id' => $myRace->id, 'pigeon_id' => $myBird->id, 'status' => 'flying']);
+        $myRace->flights()->create(['name' => 'Lap 1', 'type' => 'regular', 'distance_unit' => 'km', 'sequence' => 1])
+            ->results()->create(['pigeon_id' => $myBird->id, 'outcome' => 'home', 'position' => 1, 'arrival_time' => '10:00:00']);
 
         $types = array_map(fn ($s) => $s['merit']['type'], app(MeritSuggester::class)->forPigeons($this->me->id, [$myBird->id])[$myBird->id]);
         $this->assertSame([MeritType::RaceWinner->value], $types);

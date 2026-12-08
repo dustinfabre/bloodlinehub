@@ -4,10 +4,11 @@ namespace Tests\Feature;
 
 use App\Http\Middleware\TrustProxies;
 use App\Models\Bloodline;
-use App\Models\Club;
-use App\Models\OlrRace;
 use App\Models\Pairing;
 use App\Models\Pigeon;
+use App\Models\Race;
+use App\Models\RaceEntry;
+use App\Models\RaceOrganizer;
 use App\Models\Sale;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -19,7 +20,7 @@ use Tests\TestCase;
 
 /**
  * Second round of audit fixes: sales and the public marketplace, private parent notes, website links, image
- * sizes, club event entries, the cross-user cleanup command and trusted proxies.
+ * sizes, race results, the cross-user cleanup command and trusted proxies.
  */
 class SecurityHardeningTest extends TestCase
 {
@@ -141,15 +142,21 @@ class SecurityHardeningTest extends TestCase
     public function test_website_links_must_be_http(): void
     {
         $this->actingAs($this->me)
-            ->post(route('clubs.store'), ['name' => 'Bad', 'status' => 'active', 'website' => 'javascript:alert(document.cookie)'])
+            ->post(route('races.organizers.store'), ['kind' => 'club', 'name' => 'Bad', 'website' => 'javascript:alert(document.cookie)'])
             ->assertSessionHasErrors('website');
 
         $this->actingAs($this->me)
-            ->post(route('olr-races.store'), ['name' => 'Rockdove', 'status' => 'active', 'website' => 'rockdove.ph'])
+            ->post(route('races.organizers.store'), ['kind' => 'one_loft', 'name' => 'Rockdove', 'website' => 'rockdove.ph'])
             ->assertSessionHasNoErrors();
 
-        $this->assertSame('https://rockdove.ph', OlrRace::where('name', 'Rockdove')->sole()->website);
-        $this->assertSame(0, Club::count());
+        $rockdove = RaceOrganizer::where('name', 'Rockdove')->sole();
+        $this->assertSame('https://rockdove.ph', $rockdove->website);
+        $this->assertSame(1, RaceOrganizer::count());
+
+        $this->actingAs($this->me)
+            ->patch(route('races.organizers.update', $rockdove), ['name' => 'Rockdove', 'website' => 'data:text/html,hi'])
+            ->assertSessionHasErrors('website');
+        $this->assertSame('https://rockdove.ph', $rockdove->fresh()->website);
     }
 
     public function test_oversized_images_are_rejected(): void
@@ -163,34 +170,43 @@ class SecurityHardeningTest extends TestCase
             ->assertSessionHasErrors(['photos.0' => 'Photos can be at most 8000 × 8000 pixels.']);
     }
 
-    public function test_club_events_only_take_birds_entered_in_the_season(): void
+    public function test_race_results_and_wins_only_take_birds_entered_in_the_race(): void
     {
-        $club = Club::create(['user_id' => $this->me->id, 'name' => 'Manila RPC']);
-        $season = $club->seasons()->create(['name' => 'YB', 'year' => 2025, 'status' => 'active']);
-        $event = $season->events()->create(['name' => 'Basketing']);
+        $race = Race::create(['user_id' => $this->me->id, 'kind' => 'club', 'name' => 'YB', 'year' => 2025, 'status' => 'active']);
+        $flight = $race->flights()->create(['name' => 'Race 1', 'type' => 'regular', 'distance_unit' => 'km', 'sequence' => 1]);
         $entered = $this->pigeon($this->me, 'ENTERED');
         $notEntered = $this->pigeon($this->me, 'NOT-ENTERED');
-        $season->entries()->attach($entered->id);
+        RaceEntry::create(['race_id' => $race->id, 'pigeon_id' => $entered->id, 'status' => 'flying']);
 
         $this->actingAs($this->me)
-            ->post(route('clubs.seasons.events.entries.bulk', [$club, $season, $event]), ['pigeon_ids' => [$entered->id, $notEntered->id]])
-            ->assertRedirect();
+            ->post(route('races.flights.results.store', [$race, $flight]), [
+                'birds' => [['pigeon_id' => $entered->id], ['pigeon_id' => $notEntered->id]],
+            ])
+            ->assertSessionHasErrors('birds');
         $this->actingAs($this->me)
-            ->post(route('clubs.seasons.events.entries.store', [$club, $season, $event]), ['pigeon_id' => $notEntered->id])
-            ->assertNotFound();
+            ->post(route('races.winnings.store', $race), ['pigeon_id' => $notEntered->id, 'amount' => 100])
+            ->assertSessionHasErrors('pigeon_id');
 
-        $this->assertSame([$entered->id], $event->entries()->pluck('pigeons.id')->all());
+        $this->assertSame(0, $flight->results()->count());
+        $this->assertSame(0, $race->winnings()->count());
+
+        $this->actingAs($this->me)
+            ->post(route('races.flights.results.store', [$race, $flight]), ['birds' => [['pigeon_id' => $entered->id]]])
+            ->assertSessionHasNoErrors();
+        $this->assertSame([$entered->id], $flight->results()->pluck('pigeon_id')->all());
     }
 
     public function test_cleanup_command_finds_and_fixes_cross_user_rows(): void
     {
-        $victimRace = OlrRace::create(['user_id' => $this->victim->id, 'name' => 'Their OLR']);
-        $victimSeason = $victimRace->seasons()->create(['name' => 'S', 'year' => 2025, 'status' => 'active']);
+        $victimRace = Race::create(['user_id' => $this->victim->id, 'kind' => 'one_loft', 'name' => 'Their OLR', 'year' => 2025, 'status' => 'active']);
+        $victimOrganizer = RaceOrganizer::create(['user_id' => $this->victim->id, 'kind' => 'club', 'name' => 'Their club']);
+        $myRace = Race::create(['user_id' => $this->me->id, 'kind' => 'club', 'name' => 'Mine', 'year' => 2025, 'status' => 'active', 'race_organizer_id' => $victimOrganizer->id]);
         $myBird = $this->pigeon($this->me, 'MINE');
         $theirBird = $this->pigeon($this->victim, 'THEIRS', ['gender' => 'male']);
         $theirHen = $this->pigeon($this->victim, 'THEIR-HEN', ['gender' => 'female']);
-        $victimSeason->entries()->attach($myBird->id);
-        $victimSeason->races()->create(['name' => 'Lap 1', 'distance_unit' => 'km'])->results()->attach($myBird->id);
+        RaceEntry::create(['race_id' => $victimRace->id, 'pigeon_id' => $myBird->id, 'status' => 'flying']);
+        $victimRace->flights()->create(['name' => 'Lap 1', 'type' => 'regular', 'distance_unit' => 'km', 'sequence' => 1])
+            ->results()->create(['pigeon_id' => $myBird->id, 'outcome' => 'home']);
         $myBird->bloodlines()->attach(Bloodline::create(['user_id' => $this->victim->id, 'name' => 'THEIR LINE'])->id);
         Sale::create(['user_id' => $this->me->id, 'pigeon_id' => $theirBird->id]);
         $stolen = Pairing::create(['user_id' => $this->me->id, 'sire_id' => $theirBird->id, 'dam_id' => $theirHen->id, 'status' => 'active', 'current_clutch_number' => 0, 'started_at' => now()]);
@@ -200,11 +216,10 @@ class SecurityHardeningTest extends TestCase
 
         $this->artisan('security:cross-user-rows')
             ->expectsTable(['Check', 'Rows', 'With --fix'], [
-                ['OLR season entries', 1, 'delete'],
-                ['OLR race results', 1, 'delete'],
-                ['Club season entries', 0, '-'],
-                ['Club race results', 0, '-'],
-                ['Club event entries', 0, '-'],
+                ['Race entries', 1, 'delete'],
+                ['Race results', 1, 'delete'],
+                ['Race winnings', 0, '-'],
+                ['Races run by another user\'s organizer', 1, 'clear organizer'],
                 ['Bloodline links', 1, 'delete'],
                 ['Sale listings for another user\'s bird', 1, 'delete'],
                 ['Foster clutches pointing at another user\'s pairing', 0, '-'],
@@ -213,12 +228,14 @@ class SecurityHardeningTest extends TestCase
             ])
             ->assertExitCode(1);
 
-        $this->assertSame(1, $victimSeason->entries()->count());
+        $this->assertSame(1, $victimRace->entries()->count());
 
         $this->artisan('security:cross-user-rows --fix')->assertExitCode(0);
 
-        $this->assertSame(0, $victimSeason->entries()->count());
-        $this->assertSame(0, DB::table('olr_race_results')->count());
+        $this->assertSame(0, $victimRace->entries()->count());
+        $this->assertSame(0, DB::table('race_results')->count());
+        $this->assertNull($myRace->fresh()->race_organizer_id);
+        $this->assertSame('Their club', $victimOrganizer->fresh()->name);
         $this->assertSame(0, $myBird->bloodlines()->count());
         $this->assertSame(0, Sale::count());
         $this->assertSame(0, Pigeon::where('clutch_id', $theirClutch->id)->count());

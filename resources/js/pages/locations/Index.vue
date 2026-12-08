@@ -21,7 +21,7 @@ interface Location {
     type: 'manual' | 'olr';
     is_breeding: boolean;
     description: string | null;
-    olr_race_id: number | null;
+    race_organizer_id: number | null;
     pigeons_count: number;
     pairings_count: number;
     clutches_count: number;
