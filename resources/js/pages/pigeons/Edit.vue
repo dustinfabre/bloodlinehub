@@ -1,33 +1,53 @@
 <script setup lang="ts">
-import AppLayout from '@/layouts/AppLayout.vue';
-import { PIGEON_STATUSES } from '@/lib/pigeon-status';
-import InputError from '@/components/InputError.vue';
 import BloodlineMultiSelect from '@/components/BloodlineMultiSelect.vue';
-import FormActionBar from '@/components/FormActionBar.vue';
-import PhotoListInput from '@/components/PhotoListInput.vue';
-import { photoDetails, photoFiles, photoOrder, savedPhotoItems, type PhotoItem } from '@/lib/images';
 import DriveConnectNotice from '@/components/DriveConnectNotice.vue';
-import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
-import { Separator } from '@/components/ui/separator';
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { Badge } from '@/components/ui/badge';
-import { Checkbox } from '@/components/ui/checkbox';
-import { listLabels } from '@/lib/pedigree';
-import type { PedigreeSyncReport } from '@/types/pedigree';
-import { edit as editRoute, editPedigree, index as indexRoute, show, show as showRoute, update } from '@/routes/pigeons';
-import { useToast } from '@/composables/useToast';
-import { Head, Link, useForm } from '@inertiajs/vue3';
-import { computed, ref, watch } from 'vue';
-import { BadgeCheck, Link2, Network } from 'lucide-vue-next';
-import { type BreadcrumbItem } from '@/types';
-import PigeonSearchResult from '@/components/PigeonSearchResult.vue';
+import InputError from '@/components/InputError.vue';
 import MeritListEditor from '@/components/pedigree/MeritListEditor.vue';
+import PhotoListInput from '@/components/PhotoListInput.vue';
+import ParentPickerDialog, {
+    type OutsideParent,
+} from '@/components/pigeons/ParentPickerDialog.vue';
+import PigeonSearchResult from '@/components/PigeonSearchResult.vue';
+import { Checkbox } from '@/components/ui/checkbox';
+import { useToast } from '@/composables/useToast';
+import AppLayout from '@/layouts/AppLayout.vue';
+import {
+    photoDetails,
+    photoFiles,
+    photoOrder,
+    savedPhotoItems,
+    type PhotoItem,
+} from '@/lib/images';
+import { listLabels } from '@/lib/pedigree';
+import { PIGEON_STATUSES } from '@/lib/pigeon-status';
+import {
+    edit as pigeonEdit,
+    editPedigree,
+    index as pigeonIndex,
+    show as pigeonShow,
+    update,
+} from '@/routes/pigeons';
+import type { BreadcrumbItem } from '@/types';
+import type {
+    Merit,
+    MeritInput,
+    MeritLevelOption,
+    MeritTypeOption,
+} from '@/types/lineage';
+import type { PedigreeSyncReport } from '@/types/pedigree';
 import type { PigeonSearchItem } from '@/types/pigeon-search';
-import type { Merit, MeritInput, MeritLevelOption, MeritTypeOption } from '@/types/lineage';
+import type { LocationOption } from '@/types/pigeons';
+import { Head, Link, useForm } from '@inertiajs/vue3';
 import axios from 'axios';
+import {
+    AlertTriangle,
+    BadgeCheck,
+    ChevronDown,
+    Link2,
+    LoaderCircle,
+    Network,
+} from 'lucide-vue-next';
+import { computed, ref, watch } from 'vue';
 
 interface ParentSummary {
     id: number;
@@ -36,8 +56,6 @@ interface ParentSummary {
     personal_number: string | null;
     color: string | null;
 }
-
-type ParentOption = PigeonSearchItem;
 
 interface DuplicateMatch {
     pigeon: {
@@ -51,11 +69,6 @@ interface DuplicateMatch {
         photo: string | null;
     };
     similarity: number;
-}
-
-interface BloodlineOption {
-    id: number;
-    name: string;
 }
 
 interface SelectedBloodline {
@@ -108,21 +121,21 @@ interface Pigeon {
 type FormMerit = MeritInput & { id?: number | null };
 
 const savedMerits = (merits: Merit[]): FormMerit[] =>
-    merits.map(({ id, type, level, year, detail }) => ({ id, type, level, year, detail }));
-
-interface LocationOption {
-    id: number;
-    name: string;
-    type: string;
-}
+    merits.map(({ id, type, level, year, detail }) => ({
+        id,
+        type,
+        level,
+        year,
+        detail,
+    }));
 
 const props = defineProps<{
     pigeon: Pigeon;
     parentOptions: {
-        sires: ParentOption[];
-        dams: ParentOption[];
+        sires: PigeonSearchItem[];
+        dams: PigeonSearchItem[];
     };
-    bloodlines: BloodlineOption[];
+    bloodlines: { id: number; name: string }[];
     colors: string[];
     locations: LocationOption[];
     // Images are saved to the user's Google Drive (Settings → Storage)
@@ -134,18 +147,27 @@ const props = defineProps<{
     syncReport: PedigreeSyncReport | null;
 }>();
 
-const pigeonLabel = computed(() => props.pigeon.name || props.pigeon.ring_number || props.pigeon.personal_number || `Pigeon #${props.pigeon.id}`);
+const pigeonLabel = computed(
+    () =>
+        props.pigeon.name ||
+        props.pigeon.ring_number ||
+        props.pigeon.personal_number ||
+        `Pigeon #${props.pigeon.id}`,
+);
 
 const breadcrumbs: BreadcrumbItem[] = [
-    { title: 'Pigeons', href: indexRoute().url },
-    { title: pigeonLabel.value, href: show({ pigeon: props.pigeon.id }).url },
-    { title: 'Edit', href: editRoute({ pigeon: props.pigeon.id }).url },
+    { title: 'Pigeons', href: pigeonIndex().url },
+    {
+        title: pigeonLabel.value,
+        href: pigeonShow({ pigeon: props.pigeon.id }).url,
+    },
+    { title: 'Edit', href: pigeonEdit({ pigeon: props.pigeon.id }).url },
 ];
 
 const form = useForm({
     ring_number: props.pigeon.ring_number ?? '',
     bloodline: props.pigeon.bloodline ?? '', // Legacy field
-    bloodlines: props.pigeon.bloodlines ?? [] as SelectedBloodline[],
+    bloodlines: props.pigeon.bloodlines ?? ([] as SelectedBloodline[]),
     name: props.pigeon.name ?? '',
     personal_number: props.pigeon.personal_number ?? '',
     status: props.pigeon.status ?? 'stock',
@@ -156,7 +178,11 @@ const form = useForm({
     notes: props.pigeon.notes ?? '',
     // Sent as photos[] + photo_order (the first is the main photo) and pedigree_images[] + remove_pedigree[]
     photo_items: savedPhotoItems(props.pigeon.photos) as PhotoItem[],
-    certificate_items: savedPhotoItems(props.pigeon.pedigree_images, props.pigeon.pedigree_image_relations, props.pigeon.pedigree_images_public) as PhotoItem[],
+    certificate_items: savedPhotoItems(
+        props.pigeon.pedigree_images,
+        props.pigeon.pedigree_image_relations,
+        props.pigeon.pedigree_images_public,
+    ) as PhotoItem[],
     bred_by: props.pigeon.bred_by ?? '',
     // Sent as merits[] (the added ones) and remove_merits[] (ids of saved ones taken off)
     merits: savedMerits(props.pigeon.merits),
@@ -177,378 +203,802 @@ const form = useForm({
     sale_price: props.pigeon.sale_price ?? '',
     hide_price: props.pigeon.hide_price ?? false,
     sale_description: props.pigeon.sale_description ?? '',
-    location_id: props.pigeon.location_id ?? null as number | null,
+    location_id: props.pigeon.location_id ?? (null as number | null),
 });
 
-// Track selected bloodlines separately (reactive binding for component)
-const selectedBloodlines = ref<SelectedBloodline[]>(props.pigeon.bloodlines ?? []);
+// Ring and name are kept in capitals, as on the pedigree
+watch(
+    () => form.ring_number,
+    (value) => {
+        if (value && value !== value.toUpperCase())
+            form.ring_number = value.toUpperCase();
+    },
+);
+watch(
+    () => form.name,
+    (value) => {
+        if (value && value !== value.toUpperCase())
+            form.name = value.toUpperCase();
+    },
+);
 
-// Sync selectedBloodlines to form.bloodlines
-watch(selectedBloodlines, (newValue) => {
-    form.bloodlines = newValue;
-}, { deep: true });
+// ---- New ring already in the loft? ----
 
-const sireId = ref(String(props.pigeon.sire?.id ?? ''));
-const damId = ref(String(props.pigeon.dam?.id ?? ''));
-const sireSearch = ref('');
-const damSearch = ref('');
-const showSireDropdown = ref(false);
-const showDamDropdown = ref(false);
-const sireFieldsReadonly = ref(!!props.pigeon.sire);
-const damFieldsReadonly = ref(!!props.pigeon.dam);
-
-// Ring number duplicate checking
-const checkingRingNumber = ref(false);
-const exactDuplicateMatch = ref<DuplicateMatch['pigeon'] | null>(null);
+const originalRing = (props.pigeon.ring_number ?? '').toUpperCase();
+const checkingRing = ref(false);
+const exactMatch = ref<DuplicateMatch['pigeon'] | null>(null);
 const similarMatches = ref<DuplicateMatch[]>([]);
-const showDuplicateWarning = ref(false);
-const duplicateCheckDismissed = ref(false);
-const originalRingNumber = props.pigeon.ring_number?.toUpperCase() ?? '';
 
-// Check ring number for duplicates (exclude current pigeon)
-const checkRingNumber = async () => {
-    // Skip check if ring number hasn't changed
-    if (form.ring_number.toUpperCase() === originalRingNumber) {
-        exactDuplicateMatch.value = null;
+const checkRing = async () => {
+    if (
+        form.ring_number.toUpperCase() === originalRing ||
+        form.ring_number.length < 3
+    ) {
+        exactMatch.value = null;
         similarMatches.value = [];
         return;
     }
-
-    if (!form.ring_number || form.ring_number.length < 3) {
-        exactDuplicateMatch.value = null;
-        similarMatches.value = [];
-        return;
-    }
-
-    checkingRingNumber.value = true;
+    checkingRing.value = true;
     try {
-        const response = await axios.get('/pigeons/check-ring-number', {
-            params: { 
+        const { data } = await axios.get('/pigeons/check-ring-number', {
+            params: {
                 ring_number: form.ring_number,
-                exclude_id: props.pigeon.id 
-            }
+                exclude_id: props.pigeon.id,
+            },
         });
-        
-        exactDuplicateMatch.value = response.data.exact_match;
-        similarMatches.value = response.data.similar_matches || [];
-        
-        // Show warning dialog if we have similar matches (but not exact - exact blocks in template)
-        if (!response.data.exact_match && similarMatches.value.length > 0 && !duplicateCheckDismissed.value) {
-            showDuplicateWarning.value = true;
-        }
-    } catch (error) {
-        console.error('Error checking ring number:', error);
+        exactMatch.value = data.exact_match;
+        similarMatches.value = data.similar_matches || [];
     } finally {
-        checkingRingNumber.value = false;
+        checkingRing.value = false;
     }
 };
 
-const dismissDuplicateWarning = () => {
-    showDuplicateWarning.value = false;
-    duplicateCheckDismissed.value = true;
+watch(
+    () => form.ring_number,
+    () => {
+        exactMatch.value = null;
+        similarMatches.value = [];
+    },
+);
+
+// ---- Sex ----
+
+const SEXES = [
+    { value: 'male', label: 'Cock' },
+    { value: 'female', label: 'Hen' },
+    { value: '', label: 'Not sure' },
+] as const;
+
+// ---- Parents: picked from the loft or typed as outside birds ----
+
+type Side = 'sire' | 'dam';
+
+const findParent = (
+    side: Side,
+    id: number | null,
+): PigeonSearchItem | null => {
+    if (!id) return null;
+    const option = props.parentOptions[
+        side === 'sire' ? 'sires' : 'dams'
+    ].find((pigeon) => pigeon.id === id);
+    if (option) return option;
+    // A linked parent missing from the options (its sex not recorded, say) still shows
+    const saved = props.pigeon[side];
+    return saved?.id === id ? saved : null;
 };
 
-// Reset duplicate check when ring number changes
-watch(() => form.ring_number, () => {
-    exactDuplicateMatch.value = null;
-    similarMatches.value = [];
-    duplicateCheckDismissed.value = false;
+const pickerSide = ref<Side>('sire');
+const pickerOpen = ref(false);
+
+const openPicker = (side: Side) => {
+    pickerSide.value = side;
+    pickerOpen.value = true;
+};
+
+const outsideParent = (side: Side): OutsideParent => ({
+    name: form[`${side}_name`],
+    ring_number: form[`${side}_ring_number`],
+    color: form[`${side}_color`],
+    notes: form[`${side}_notes`],
 });
+
+const pickParent = (pigeon: PigeonSearchItem) => {
+    const side = pickerSide.value;
+    // Notes on a linked parent are private notes on this bird's record: kept when the same bird is picked again
+    if (form[`${side}_id`] !== pigeon.id) form[`${side}_notes`] = '';
+    form[`${side}_id`] = pigeon.id;
+    form[`${side}_name`] = pigeon.name ?? '';
+    form[`${side}_ring_number`] = pigeon.ring_number ?? '';
+    form[`${side}_color`] = pigeon.color ?? '';
+};
+
+const typeParent = (parent: OutsideParent) => {
+    const side = pickerSide.value;
+    form[`${side}_id`] = null;
+    form[`${side}_name`] = parent.name.trim().toUpperCase();
+    form[`${side}_ring_number`] = parent.ring_number.trim().toUpperCase();
+    form[`${side}_color`] = parent.color.trim();
+    form[`${side}_notes`] = parent.notes.trim();
+};
+
+const clearParent = () => {
+    const side = pickerSide.value;
+    form[`${side}_id`] = null;
+    form[`${side}_name`] = '';
+    form[`${side}_ring_number`] = '';
+    form[`${side}_color`] = '';
+    form[`${side}_notes`] = '';
+};
+
+const parentRows = computed(() =>
+    (['sire', 'dam'] as const).map((side) => {
+        const linked = findParent(side, form[`${side}_id`]);
+        const outside = outsideParent(side);
+        return {
+            side,
+            letter: side === 'sire' ? 'S' : 'D',
+            linked,
+            outside:
+                !linked && (outside.name || outside.ring_number)
+                    ? outside
+                    : null,
+            empty: `Pick a ${side === 'sire' ? 'cock' : 'hen'} from your loft, or type an outside ${side}`,
+            // Other pedigrees that record this outside parent too
+            alsoIn: form[`${side}_id`] ? [] : props.outsideLinks[side],
+            error:
+                form.errors[`${side}_id`] ??
+                form.errors[`${side}_ring_number`] ??
+                form.errors[`${side}_name`] ??
+                form.errors[`${side}_color`] ??
+                (linked ? undefined : form.errors[`${side}_notes`]),
+        };
+    }),
+);
+
+// ---- Color: the usual ones as chips, anything else typed ----
+
+const COMMON_COLORS = [
+    'Blue Bar',
+    'Blue Check',
+    'Dark Check',
+    'Mealy',
+    'Red Check',
+    'Grizzle',
+];
+const colorChoices = computed(() =>
+    [...new Set([...COMMON_COLORS, ...props.colors])].slice(0, 10),
+);
+const otherColor = ref(false);
+
+const pickColor = (color: string) => {
+    otherColor.value = false;
+    form.color = form.color === color ? '' : color;
+};
+
+// ---- Merits, photos, sale: folded away until needed ----
+
+const FOLD_FIELDS = [
+    'merits',
+    'photos',
+    'photo_order',
+    'pedigree_images',
+    'remove_pedigree',
+    'sire_notes',
+    'dam_notes',
+    'for_sale',
+    'sale_price',
+    'hide_price',
+    'sale_description',
+];
+const moreOpen = ref(false);
+
+// Errors in a folded field open the fold, so they are seen
+watch(
+    () => form.errors,
+    (errors) => {
+        if (
+            Object.keys(errors).some((key) =>
+                FOLD_FIELDS.some(
+                    (field) => key === field || key.startsWith(`${field}.`),
+                ),
+            )
+        )
+            moreOpen.value = true;
+    },
+);
+
+const count = (n: number, word: string) =>
+    `${n} ${word}${n === 1 ? '' : 's'}`;
+
+const foldSummary = computed(() =>
+    [
+        count(form.merits.length, 'merit'),
+        count(form.photo_items.length, 'photo'),
+        form.for_sale ? 'for sale' : 'not for sale',
+    ].join(' · '),
+);
 
 // Errors for a list field arrive per file too (photos.0, photos.1, ...)
 const fieldError = (field: string) => {
     const errors = form.errors as Record<string, string | undefined>;
-    return errors[field] ?? Object.entries(errors).find(([key]) => key.startsWith(`${field}.`))?.[1];
-};
-
-// Auto-uppercase ring_number, name, and bloodline
-watch(() => form.ring_number, (value) => {
-    if (value) form.ring_number = value.toUpperCase();
-});
-
-watch(() => form.name, (value) => {
-    if (value) form.name = value.toUpperCase();
-});
-
-// Searchable sire/dam filtering
-const filteredSires = computed(() => {
-    if (!sireSearch.value) return props.parentOptions.sires;
-    const search = sireSearch.value.toLowerCase();
-    return props.parentOptions.sires.filter(s => 
-        s.name?.toLowerCase().includes(search) ||
-        s.ring_number?.toLowerCase().includes(search) ||
-        s.bloodline?.toLowerCase().includes(search) ||
-        s.color?.toLowerCase().includes(search)
+    return (
+        errors[field] ??
+        Object.entries(errors).find(([key]) => key.startsWith(`${field}.`))?.[1]
     );
-});
+};
 
-const filteredDams = computed(() => {
-    if (!damSearch.value) return props.parentOptions.dams;
-    const search = damSearch.value.toLowerCase();
-    return props.parentOptions.dams.filter(d => 
-        d.name?.toLowerCase().includes(search) ||
-        d.ring_number?.toLowerCase().includes(search) ||
-        d.bloodline?.toLowerCase().includes(search) ||
-        d.color?.toLowerCase().includes(search)
+// ---- What changed: named in the save bar ----
+
+const CHANGE_LABELS: Record<string, string> = {
+    ring_number: 'ring',
+    name: 'name',
+    personal_number: 'personal number',
+    gender: 'sex',
+    status: 'status',
+    location_id: 'section',
+    sire_id: 'sire',
+    sire_name: 'sire',
+    sire_ring_number: 'sire',
+    sire_color: 'sire',
+    sire_notes: 'sire',
+    dam_id: 'dam',
+    dam_name: 'dam',
+    dam_ring_number: 'dam',
+    dam_color: 'dam',
+    dam_notes: 'dam',
+    bred_by: 'bred by',
+    color: 'color',
+    bloodlines: 'bloodline',
+    hatch_date: 'hatched',
+    remarks: 'remarks',
+    notes: 'private notes',
+    merits: 'merits',
+    photo_items: 'photos',
+    certificate_items: 'certificates',
+    for_sale: 'sale',
+    sale_price: 'sale',
+    hide_price: 'sale',
+    sale_description: 'sale',
+};
+
+const snapshot = () =>
+    Object.fromEntries(
+        Object.entries(form.data()).map(([key, value]) => [
+            key,
+            JSON.stringify(value),
+        ]),
     );
+
+// The form as last saved
+const baseline = ref(snapshot());
+
+const changes = computed(() => {
+    const now = snapshot();
+    return [
+        ...new Set(
+            Object.keys(CHANGE_LABELS)
+                .filter((key) => now[key] !== baseline.value[key])
+                .map((key) => CHANGE_LABELS[key]),
+        ),
+    ];
 });
 
-// Format selected pigeon - simplified display (name/ring + bloodline)
-const formatSelectedParent = (parent: ParentOption) => {
-    const parts = [];
-    if (parent.name) parts.push(parent.name);
-    if (parent.ring_number) parts.push(parent.ring_number);
-    if (parent.bloodline) parts.push(`- ${parent.bloodline}`);
-    return parts.join(' ');
-};
+const saveLabel = computed(() =>
+    changes.value.length
+        ? `Save ${count(changes.value.length, 'change')}`
+        : 'Save changes',
+);
 
-const selectSire = (sire: ParentOption) => {
-    sireId.value = sire.id.toString();
-    sireSearch.value = formatSelectedParent(sire);
-    showSireDropdown.value = false;
-};
-
-const selectDam = (dam: ParentOption) => {
-    damId.value = dam.id.toString();
-    damSearch.value = formatSelectedParent(dam);
-    showDamDropdown.value = false;
-};
-
-const handleSireBlur = () => {
-    window.setTimeout(() => showSireDropdown.value = false, 200);
-};
-
-const handleDamBlur = () => {
-    window.setTimeout(() => showDamDropdown.value = false, 200);
-};
-
-watch(sireId, (value) => {
-    form.sire_id = value ? Number(value) : null;
-    if (value) {
-        const selectedSire = props.parentOptions.sires.find(s => s.id === Number(value));
-        if (selectedSire) {
-            form.sire_name = selectedSire.name || '';
-            form.sire_ring_number = selectedSire.ring_number || '';
-            form.sire_color = selectedSire.color || '';
-            sireFieldsReadonly.value = true;
-        }
-    } else {
-        sireFieldsReadonly.value = false;
-    }
-});
-
-watch(damId, (value) => {
-    form.dam_id = value ? Number(value) : null;
-    if (value) {
-        const selectedDam = props.parentOptions.dams.find(d => d.id === Number(value));
-        if (selectedDam) {
-            form.dam_name = selectedDam.name || '';
-            form.dam_ring_number = selectedDam.ring_number || '';
-            form.dam_color = selectedDam.color || '';
-            damFieldsReadonly.value = true;
-        }
-    } else {
-        damFieldsReadonly.value = false;
-    }
-});
+// ---- Save ----
 
 const { success } = useToast();
-
 const meritEditor = ref<InstanceType<typeof MeritListEditor> | null>(null);
 
 const submit = (event?: SubmitEvent) => {
     // A merit picked but not added yet is saved rather than dropped
     meritEditor.value?.flush();
-    // The "Save & ... pedigree" button continues to the pedigree editor after saving
-    const continueToPedigree = (event?.submitter as HTMLElement | null)?.dataset.next === 'pedigree';
+    // "Save and edit its ancestors" continues to the pedigree editor after saving
+    const continueToPedigree =
+        (event?.submitter as HTMLElement | null)?.dataset.next === 'pedigree';
     form.transform(({ photo_items, certificate_items, merits, ...data }) => {
         const photos = photoFiles(photo_items);
         const pedigreeImages = photoFiles(certificate_items);
-        const keptCertificates = new Set(certificate_items.map((item) => item.saved));
+        const keptCertificates = new Set(
+            certificate_items.map((item) => item.saved),
+        );
         const keptMerits = new Set(merits.map((merit) => merit.id));
         return {
-        ...data,
-        merits: merits
-            .filter((merit) => !merit.id)
-            .map(({ type, level, year, detail }) => ({ type, level, year, detail })),
-        remove_merits: props.pigeon.merits
-            .filter((merit) => merit.id !== null && !keptMerits.has(merit.id))
-            .map((merit) => merit.id),
-        photos,
-        photo_order: photoOrder(photo_items),
-        pedigree_images: pedigreeImages,
-        pedigree_image_details: photoDetails(certificate_items),
-        remove_pedigree: (props.pigeon.pedigree_images ?? []).filter((url) => !keptCertificates.has(url)),
-        upload_count: photos.length + pedigreeImages.length,
-        for_sale: data.for_sale ? 1 : 0,
-        hide_price: data.hide_price ? 1 : 0,
-        edit_pedigree: continueToPedigree ? 1 : 0,
-        sync_sire: data.sync_sire ? 1 : 0,
-        sync_dam: data.sync_dam ? 1 : 0,
+            ...data,
+            merits: merits
+                .filter((merit) => !merit.id)
+                .map(({ type, level, year, detail }) => ({
+                    type,
+                    level,
+                    year,
+                    detail,
+                })),
+            remove_merits: props.pigeon.merits
+                .filter(
+                    (merit) => merit.id !== null && !keptMerits.has(merit.id),
+                )
+                .map((merit) => merit.id),
+            photos,
+            photo_order: photoOrder(photo_items),
+            pedigree_images: pedigreeImages,
+            pedigree_image_details: photoDetails(certificate_items),
+            remove_pedigree: (props.pigeon.pedigree_images ?? []).filter(
+                (url) => !keptCertificates.has(url),
+            ),
+            upload_count: photos.length + pedigreeImages.length,
+            for_sale: data.for_sale ? 1 : 0,
+            hide_price: data.hide_price ? 1 : 0,
+            edit_pedigree: continueToPedigree ? 1 : 0,
+            sync_sire: data.sync_sire ? 1 : 0,
+            sync_dam: data.sync_dam ? 1 : 0,
         };
     }).patch(update({ pigeon: props.pigeon.id }).url, {
         preserveScroll: true,
         forceFormData: true,
         onSuccess: (page) => {
-            // The form stays on screen: pick up the ids of the merits just saved
-            form.merits = savedMerits((page.props.pigeon as Pigeon).merits);
+            // Still on this form: start again from what was just saved, so photos added now
+            // are not sent twice and the save bar counts from here
+            if (page.component === 'pigeons/Edit') {
+                const saved = page.props.pigeon as Pigeon;
+                form.merits = savedMerits(saved.merits);
+                form.photo_items = savedPhotoItems(saved.photos);
+                form.certificate_items = savedPhotoItems(
+                    saved.pedigree_images,
+                    saved.pedigree_image_relations,
+                    saved.pedigree_images_public,
+                );
+                baseline.value = snapshot();
+            }
             const report = page.props.syncReport as PedigreeSyncReport | null;
-            success(report?.updated.length
-                ? `Pigeon updated, also in the pedigrees of ${listLabels(report.updated)}`
-                : 'Pigeon updated successfully!');
+            success(
+                report?.updated.length
+                    ? `Pigeon updated, also in the pedigrees of ${listLabels(report.updated)}`
+                    : 'Pigeon updated',
+            );
         },
     });
 };
+
+const INPUT =
+    'h-12 w-full rounded-xl border bg-card px-3 text-base outline-none focus-visible:ring-2 focus-visible:ring-ring';
+// Without a background: each textarea sets its own
+const TEXTAREA =
+    'w-full rounded-xl border px-3 py-2 text-base outline-none focus-visible:ring-2 focus-visible:ring-ring placeholder:text-muted-foreground';
 </script>
 
 <template>
     <Head :title="`Edit ${pigeonLabel}`" />
+
     <AppLayout :breadcrumbs="breadcrumbs">
-        <div class="flex h-full flex-1 flex-col gap-4 p-4 sm:gap-6 sm:p-6">
-            <Card>
-                <CardHeader>
-                    <div class="flex items-center justify-between">
-                        <CardTitle>Edit {{ pigeonLabel }}</CardTitle>
-                        <Button variant="outline" size="sm" as-child>
-                            <Link :href="show({ pigeon: pigeon.id }).url">View</Link>
-                        </Button>
+        <div
+            class="mx-auto flex w-full max-w-2xl flex-col gap-4 px-4 pt-4 md:px-6 md:pt-6"
+        >
+            <h1 class="truncate text-[26px] leading-8 font-bold">
+                Edit {{ pigeonLabel }}
+            </h1>
+
+            <form
+                class="flex flex-col gap-5 pb-40 md:pb-28"
+                @submit.prevent="submit"
+            >
+                <div class="flex flex-col gap-1.5">
+                    <label for="ring_number" class="text-sm font-bold"
+                        >Ring number</label
+                    >
+                    <div class="relative">
+                        <input
+                            id="ring_number"
+                            v-model="form.ring_number"
+                            required
+                            autocomplete="off"
+                            placeholder="e.g. 26-06560, or PERSO"
+                            class="h-14 w-full rounded-xl border bg-card px-3.5 text-[22px] font-bold tracking-wide outline-none placeholder:text-base placeholder:font-normal placeholder:tracking-normal focus-visible:ring-2 focus-visible:ring-ring/40"
+                            :class="{ 'border-destructive': exactMatch }"
+                            @blur="checkRing"
+                        />
+                        <LoaderCircle
+                            v-if="checkingRing"
+                            class="absolute top-1/2 right-3.5 size-4 -translate-y-1/2 animate-spin text-muted-foreground"
+                            aria-hidden="true"
+                        />
                     </div>
-                </CardHeader>
-                <CardContent>
-                    <form class="space-y-8 pb-20 md:pb-0" @submit.prevent="submit">
-                        <!-- Identification -->
-                        <section class="space-y-6">
-                            <div class="space-y-2">
-                                <h2 class="text-lg font-semibold text-foreground">Identification</h2>
-                                <p class="text-sm text-muted-foreground">Core identification numbers and bloodline.</p>
-                            </div>
-                            <div class="grid gap-4 sm:grid-cols-2">
-                                <div class="grid gap-2">
-                                    <Label for="ring_number">Ring Number *</Label>
-                                    <div class="relative">
-                                        <Input 
-                                            id="ring_number" 
-                                            v-model="form.ring_number" 
-                                            required 
-                                            autocomplete="off" 
-                                            placeholder="Ring number or type 'PERSO' for personal pigeons"
-                                            @blur="checkRingNumber"
-                                            :class="{ 'border-destructive': exactDuplicateMatch }"
-                                        />
-                                        <span v-if="checkingRingNumber" class="absolute right-3 top-1/2 -translate-y-1/2">
-                                            <svg class="animate-spin h-4 w-4 text-muted-foreground" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
-                                                <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
-                                                <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path>
-                                            </svg>
-                                        </span>
-                                    </div>
-                                    <InputError :message="form.errors.ring_number" />
-                                    
-                                    <!-- Exact duplicate error -->
-                                    <div v-if="exactDuplicateMatch" class="rounded-md border border-destructive bg-destructive/10 p-3 text-sm">
-                                        <p class="font-medium text-destructive">A pigeon with ring number {{ exactDuplicateMatch.ring_number }} already exists.</p>
-                                        <div class="mt-2 flex items-center gap-2 text-muted-foreground">
-                                            <span v-if="exactDuplicateMatch.name">{{ exactDuplicateMatch.name }}</span>
-                                            <span v-if="exactDuplicateMatch.gender">• {{ exactDuplicateMatch.gender === 'male' ? 'Cock' : 'Hen' }}</span>
-                                            <span v-if="exactDuplicateMatch.status">• {{ exactDuplicateMatch.status }}</span>
-                                        </div>
-                                        <Link :href="showRoute({ pigeon: exactDuplicateMatch.id }).url" class="mt-2 inline-flex items-center text-sm font-medium text-primary hover:underline">
-                                            View / Edit this pigeon →
-                                        </Link>
-                                    </div>
-                                </div>
-                                <div class="grid gap-2">
-                                    <Label>Bloodline</Label>
-                                    <BloodlineMultiSelect
-                                        v-model="selectedBloodlines"
-                                        :bloodlines="bloodlines"
+                    <InputError :message="form.errors.ring_number" />
+                    <div
+                        v-if="exactMatch"
+                        class="rounded-xl border border-destructive bg-destructive/10 p-3 text-[13px]"
+                        role="alert"
+                    >
+                        <b>{{ exactMatch.ring_number }}</b> is already in your
+                        loft.
+                        <Link
+                            :href="pigeonShow({ pigeon: exactMatch.id }).url"
+                            class="font-bold underline"
+                            >Open it</Link
+                        >
+                    </div>
+                    <div
+                        v-else-if="similarMatches.length"
+                        class="flex items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-[13px] leading-[18px] dark:border-amber-500/40 dark:bg-amber-500/10"
+                    >
+                        <AlertTriangle
+                            class="mt-px size-4.5 shrink-0 text-amber-700 dark:text-amber-300"
+                            aria-hidden="true"
+                        />
+                        <span>
+                            Close to
+                            <template
+                                v-for="(match, index) in similarMatches.slice(
+                                    0,
+                                    3,
+                                )"
+                                :key="match.pigeon.id"
+                                ><template v-if="index">, </template
+                                ><Link
+                                    :href="
+                                        pigeonShow({ pigeon: match.pigeon.id })
+                                            .url
+                                    "
+                                    class="font-bold underline"
+                                    >{{ match.pigeon.ring_number }}</Link
+                                ></template
+                            >, already in your loft. Check it is not the same
+                            bird.
+                        </span>
+                    </div>
+                </div>
+
+                <div class="grid grid-cols-2 gap-2">
+                    <label class="flex flex-col gap-1.5 text-sm font-bold">
+                        Name
+                        <input
+                            v-model="form.name"
+                            autocomplete="off"
+                            placeholder="Optional"
+                            :class="[INPUT, 'font-normal']"
+                        />
+                        <InputError :message="form.errors.name" />
+                    </label>
+                    <label class="flex flex-col gap-1.5 text-sm font-bold">
+                        Personal number
+                        <input
+                            v-model="form.personal_number"
+                            autocomplete="off"
+                            placeholder="Optional"
+                            :class="[INPUT, 'font-normal']"
+                        />
+                        <InputError :message="form.errors.personal_number" />
+                    </label>
+                </div>
+
+                <fieldset class="flex flex-col gap-1.5">
+                    <legend class="pb-1.5 text-sm font-bold">Sex</legend>
+                    <div class="grid grid-cols-3 gap-2">
+                        <button
+                            v-for="sex in SEXES"
+                            :key="sex.value"
+                            type="button"
+                            :aria-pressed="form.gender === sex.value"
+                            class="h-13 rounded-xl border text-[15px] font-bold"
+                            :class="
+                                form.gender === sex.value
+                                    ? 'border-primary bg-primary text-primary-foreground'
+                                    : 'bg-card hover:bg-accent'
+                            "
+                            @click="form.gender = sex.value"
+                        >
+                            {{ sex.label }}
+                        </button>
+                    </div>
+                    <InputError :message="form.errors.gender" />
+                </fieldset>
+
+                <fieldset class="flex flex-col gap-1.5">
+                    <legend class="pb-1.5 text-sm font-bold">Status</legend>
+                    <div class="flex flex-wrap gap-1.5">
+                        <button
+                            v-for="option in PIGEON_STATUSES"
+                            :key="option.value"
+                            type="button"
+                            :aria-pressed="form.status === option.value"
+                            class="flex h-10 items-center gap-1.5 rounded-full border px-3 text-[13px] font-semibold"
+                            :class="
+                                form.status === option.value
+                                    ? 'border-primary bg-primary text-primary-foreground'
+                                    : 'bg-card hover:bg-accent'
+                            "
+                            @click="form.status = option.value"
+                        >
+                            <span
+                                class="size-2 rounded-full"
+                                :class="option.dotClass"
+                                aria-hidden="true"
+                            ></span>
+                            {{ option.label }}
+                        </button>
+                    </div>
+                    <InputError :message="form.errors.status" />
+                </fieldset>
+
+                <label class="flex flex-col gap-1.5 text-sm font-bold">
+                    Section
+                    <select
+                        v-model="form.location_id"
+                        :class="[INPUT, 'font-normal']"
+                    >
+                        <option :value="null">No section</option>
+                        <option
+                            v-for="location in locations"
+                            :key="location.id"
+                            :value="location.id"
+                        >
+                            {{ location.name
+                            }}{{ location.type === 'olr' ? ' (OLR)' : '' }}
+                        </option>
+                    </select>
+                    <InputError :message="form.errors.location_id" />
+                </label>
+
+                <div class="flex flex-col gap-1.5">
+                    <span class="text-sm font-bold">Parents</span>
+                    <div class="overflow-hidden rounded-2xl border bg-card">
+                        <div
+                            v-for="row in parentRows"
+                            :key="row.side"
+                            class="border-t first:border-t-0"
+                        >
+                            <button
+                                type="button"
+                                class="flex min-h-13 w-full items-start gap-2.5 px-3 py-2.5 text-left hover:bg-accent/60"
+                                @click="openPicker(row.side)"
+                            >
+                                <span
+                                    class="flex size-7 shrink-0 items-center justify-center rounded-lg text-[13px] font-bold"
+                                    :class="
+                                        row.linked || row.outside
+                                            ? 'bg-navy text-gold'
+                                            : 'border border-dashed border-muted-foreground text-muted-foreground'
+                                    "
+                                    >{{ row.letter }}</span
+                                >
+                                <PigeonSearchResult
+                                    v-if="row.linked"
+                                    :pigeon="row.linked"
+                                    class="flex-1"
+                                />
+                                <span
+                                    v-else-if="row.outside"
+                                    class="flex min-w-0 flex-1 flex-col gap-0.5"
+                                >
+                                    <span class="truncate text-sm font-medium"
+                                        >{{ row.outside.name || 'Unnamed' }} -
+                                        {{
+                                            row.outside.ring_number || '—'
+                                        }}</span
+                                    >
+                                    <span
+                                        class="text-xs text-muted-foreground"
+                                        >{{
+                                            [row.outside.color, 'outside bird']
+                                                .filter(Boolean)
+                                                .join(' · ')
+                                        }}</span
+                                    >
+                                    <span
+                                        v-if="row.outside.notes"
+                                        class="truncate text-xs text-muted-foreground italic"
+                                        >{{ row.outside.notes }}</span
+                                    >
+                                </span>
+                                <span
+                                    v-else
+                                    class="flex-1 self-center text-sm text-muted-foreground"
+                                    >{{ row.empty }}</span
+                                >
+                                <span
+                                    v-if="row.linked || row.outside"
+                                    class="pt-1 text-[13px] font-semibold text-muted-foreground"
+                                    >Change</span
+                                >
+                            </button>
+                            <div
+                                v-if="row.alsoIn.length"
+                                class="mx-3 mb-2.5 flex flex-col gap-2 rounded-xl border border-gold/40 bg-secondary/50 p-3 text-[13px]"
+                            >
+                                <p class="flex gap-2">
+                                    <Link2
+                                        class="mt-0.5 size-4 shrink-0 text-gold"
+                                        aria-hidden="true"
                                     />
-                                    <InputError :message="form.errors.bloodlines" />
-                                </div>
-                                <div class="grid gap-2">
-                                    <Label for="name">Name</Label>
-                                    <Input id="name" v-model="form.name" autocomplete="off" placeholder="Optional pigeon name" />
-                                    <InputError :message="form.errors.name" />
-                                </div>
-                                <div class="grid gap-2">
-                                    <Label for="personal_number">Personal Ring Number</Label>
-                                    <Input id="personal_number" v-model="form.personal_number" autocomplete="off" placeholder="Optional, Perso number" />
-                                    <InputError :message="form.errors.personal_number" />
-                                </div>
-                                <div class="grid gap-2">
-                                    <Label for="status">Status *</Label>
-                                    <select id="status" v-model="form.status" class="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2">
-                                        <option v-for="option in PIGEON_STATUSES" :key="option.value" :value="option.value">{{ option.label }}</option>
-                                    </select>
-                                    <InputError :message="form.errors.status" />
-                                </div>
-                                <div class="grid gap-2">
-                                    <Label for="location_id">Location</Label>
-                                    <select id="location_id" v-model="form.location_id" class="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2">
-                                        <option :value="null">— No location —</option>
-                                        <option v-for="loc in locations" :key="loc.id" :value="loc.id">
-                                            {{ loc.name }}{{ loc.type === 'olr' ? ' (OLR)' : '' }}
-                                        </option>
-                                    </select>
-                                    <InputError :message="form.errors.location_id" />
-                                </div>
+                                    This {{ row.side }} is also recorded in the
+                                    pedigrees of {{ listLabels(row.alsoIn) }},
+                                    matched by ring number.
+                                </p>
+                                <label class="flex items-center gap-2 pl-6">
+                                    <Checkbox
+                                        v-model="form[`sync_${row.side}`]"
+                                    />
+                                    Update those records with changes made here
+                                </label>
                             </div>
-                        </section>
+                            <p
+                                v-if="row.error"
+                                class="px-3 pb-2 text-sm text-destructive"
+                            >
+                                {{ row.error }}
+                            </p>
+                        </div>
+                    </div>
+                </div>
 
-                        <Separator />
+                <!-- Who bred the bird: the user when both parents are their birds, otherwise whoever they enter -->
+                <p
+                    v-if="form.sire_id && form.dam_id"
+                    class="-mt-2 flex items-center gap-1.5 text-[13px] text-muted-foreground"
+                >
+                    <BadgeCheck class="size-4 text-gold" aria-hidden="true" />
+                    Both parents are yours: the pedigree names you as the
+                    breeder.
+                </p>
+                <label v-else class="flex flex-col gap-1.5 text-sm font-bold">
+                    Bred by
+                    <input
+                        v-model="form.bred_by"
+                        autocomplete="off"
+                        placeholder="Loft or breeder name"
+                        :class="[INPUT, 'font-normal']"
+                    />
+                    <span class="text-xs font-normal text-muted-foreground"
+                        >Not both parents are your birds, so the pedigree names
+                        you as its owner and shows who bred it.</span
+                    >
+                    <InputError :message="form.errors.bred_by" />
+                </label>
 
-                        <!-- Information -->
-                        <section class="space-y-6">
-                            <div class="space-y-2">
-                                <h2 class="text-lg font-semibold text-foreground">Information</h2>
-                                <p class="text-sm text-muted-foreground">Biological and physical characteristics.</p>
-                            </div>
-                            <div class="grid gap-4 sm:grid-cols-2">
-                                <div class="grid gap-2">
-                                    <Label for="hatch_date">Hatch Date</Label>
-                                    <Input id="hatch_date" v-model="form.hatch_date" type="date" />
-                                    <InputError :message="form.errors.hatch_date" />
-                                </div>
-                                <div class="grid gap-2">
-                                    <Label for="gender">Gender</Label>
-                                    <select id="gender" v-model="form.gender" class="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2">
-                                        <option value="">Not specified</option>
-                                        <option value="male">Male (Cock)</option>
-                                        <option value="female">Female (Hen)</option>
-                                    </select>
-                                    <InputError :message="form.errors.gender" />
-                                </div>
-                                <div class="grid gap-2">
-                                    <Label for="color">Color</Label>
-                                    <Input id="color" v-model="form.color" autocomplete="off" placeholder="Blue bar, checkered, etc." list="color-list" />
-                                    <datalist id="color-list">
-                                        <option v-for="colorOption in colors" :key="colorOption" :value="colorOption" />
-                                    </datalist>
-                                    <InputError :message="form.errors.color" />
-                                </div>
-                            </div>
-                            <div class="grid gap-2">
-                                <Label for="remarks">Remarks <span class="font-normal text-muted-foreground">(shown on pedigree)</span></Label>
-                                <textarea id="remarks" v-model="form.remarks" rows="3" class="flex min-h-[80px] w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 placeholder:text-muted-foreground" placeholder="Short notes, e.g. '1st club 300km 2024', 'Strong in headwinds'" />
-                                <p class="text-xs text-muted-foreground">Use for quick at-a-glance info like race highlights or key tags. Remarks are printed on the pedigree.</p>
-                                <InputError :message="form.errors.remarks" />
-                            </div>
-                            <div class="grid gap-2">
-                                <Label for="notes">Notes <span class="font-normal text-muted-foreground">(private, not shown on pedigree)</span></Label>
-                                <textarea id="notes" v-model="form.notes" rows="4" class="flex min-h-[100px] w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 placeholder:text-muted-foreground" placeholder="Detailed notes, e.g. breeding performance, health history, pairing observations..." />
-                                <p class="text-xs text-muted-foreground">Use for longer, detailed history about this pigeon. Notes are never shown on the pedigree.</p>
-                                <InputError :message="form.errors.notes" />
-                            </div>
-                        </section>
+                <div class="flex flex-col gap-1.5">
+                    <span id="color-label" class="text-sm font-bold"
+                        >Color</span
+                    >
+                    <div
+                        class="flex flex-wrap gap-1.5"
+                        role="group"
+                        aria-labelledby="color-label"
+                    >
+                        <button
+                            v-for="color in colorChoices"
+                            :key="color"
+                            type="button"
+                            :aria-pressed="form.color === color"
+                            class="h-10 rounded-full border px-3 text-[13px] font-semibold"
+                            :class="
+                                form.color === color && !otherColor
+                                    ? 'border-primary bg-primary text-primary-foreground'
+                                    : 'bg-card hover:bg-accent'
+                            "
+                            @click="pickColor(color)"
+                        >
+                            {{ color }}
+                        </button>
+                        <button
+                            type="button"
+                            :aria-pressed="
+                                otherColor ||
+                                (!!form.color &&
+                                    !colorChoices.includes(form.color))
+                            "
+                            class="h-10 rounded-full border px-3 text-[13px] font-semibold"
+                            :class="
+                                otherColor ||
+                                (form.color &&
+                                    !colorChoices.includes(form.color))
+                                    ? 'border-primary bg-primary text-primary-foreground'
+                                    : 'bg-card hover:bg-accent'
+                            "
+                            @click="otherColor = true"
+                        >
+                            {{
+                                form.color && !colorChoices.includes(form.color)
+                                    ? form.color
+                                    : 'Other…'
+                            }}
+                        </button>
+                    </div>
+                    <input
+                        v-if="otherColor"
+                        v-model="form.color"
+                        aria-label="Color"
+                        autocomplete="off"
+                        placeholder="Type the color"
+                        :class="INPUT"
+                    />
+                    <InputError :message="form.errors.color" />
+                </div>
 
-                        <Separator />
+                <div class="grid gap-3 sm:grid-cols-2">
+                    <div class="flex flex-col gap-1.5">
+                        <span class="text-sm font-bold">Bloodline</span>
+                        <BloodlineMultiSelect
+                            v-model="form.bloodlines"
+                            :bloodlines="bloodlines"
+                        />
+                        <InputError :message="form.errors.bloodlines" />
+                    </div>
+                    <label class="flex flex-col gap-1.5 text-sm font-bold">
+                        Hatched
+                        <input
+                            v-model="form.hatch_date"
+                            type="date"
+                            :class="[INPUT, 'font-normal']"
+                        />
+                        <InputError :message="form.errors.hatch_date" />
+                    </label>
+                </div>
 
-                        <!-- Merits -->
-                        <section class="space-y-6">
-                            <div class="space-y-2">
-                                <h2 class="text-lg font-semibold text-foreground">Merits</h2>
-                                <p class="text-sm text-muted-foreground">Standard titles shared by every loft, so Lineage and Pairing Analysis can rank proven birds.</p>
-                            </div>
+                <label class="flex flex-col gap-1.5 text-sm font-bold">
+                    <span
+                        >Remarks
+                        <span class="font-normal text-muted-foreground"
+                            >(on the pedigree)</span
+                        ></span
+                    >
+                    <textarea
+                        v-model="form.remarks"
+                        rows="3"
+                        :class="[TEXTAREA, 'bg-card font-normal']"
+                        placeholder="e.g. 1st club 300 km 2024, strong in headwinds"
+                    />
+                    <InputError :message="form.errors.remarks" />
+                </label>
+                <label class="flex flex-col gap-1.5 text-sm font-bold">
+                    <span
+                        >Private notes
+                        <span class="font-normal text-muted-foreground"
+                            >(only you see these)</span
+                        ></span
+                    >
+                    <textarea
+                        v-model="form.notes"
+                        rows="3"
+                        :class="[TEXTAREA, 'bg-secondary/60 font-normal']"
+                        placeholder="Breeding, health, pairing notes…"
+                    />
+                    <InputError :message="form.errors.notes" />
+                </label>
+
+                <!-- Merits, photos and sale, folded away until needed -->
+                <section class="overflow-hidden rounded-2xl border bg-card">
+                    <button
+                        type="button"
+                        class="flex min-h-13 w-full items-center justify-between gap-3 px-3.5 text-left"
+                        :aria-expanded="moreOpen"
+                        aria-controls="more-details"
+                        @click="moreOpen = !moreOpen"
+                    >
+                        <span class="text-[15px] font-bold"
+                            >Merits, photos, sale</span
+                        >
+                        <span
+                            class="flex items-center gap-1 text-[13px] text-muted-foreground"
+                        >
+                            {{ moreOpen ? 'Hide' : foldSummary }}
+                            <ChevronDown
+                                class="size-4 transition-transform"
+                                :class="{ 'rotate-180': moreOpen }"
+                                aria-hidden="true"
+                            />
+                        </span>
+                    </button>
+
+                    <div
+                        v-show="moreOpen"
+                        id="more-details"
+                        class="flex flex-col gap-4 border-t px-3.5 py-4"
+                    >
+                        <div class="flex flex-col gap-2">
+                            <span class="text-sm font-semibold">Merits</span>
                             <MeritListEditor
                                 ref="meritEditor"
                                 v-model="form.merits"
@@ -556,301 +1006,193 @@ const submit = (event?: SubmitEvent) => {
                                 :merit-levels="meritLevels"
                                 :error="fieldError('merits')"
                             />
-                        </section>
+                        </div>
 
-                        <Separator />
-
-                        <!-- Parents -->
-                        <section class="space-y-6">
-                            <div class="space-y-2">
-                                <h2 class="text-lg font-semibold text-foreground">Parents</h2>
-                                <p class="text-sm text-muted-foreground">Link existing breeding/racing birds or capture external details.</p>
-                            </div>
-                            <div class="flex flex-col gap-3 rounded-lg border border-gold/40 bg-secondary/50 p-4 sm:flex-row sm:items-center sm:justify-between">
-                                <div class="flex gap-3">
-                                    <Network class="mt-0.5 size-5 shrink-0 text-gold" />
-                                    <div class="space-y-1 text-sm">
-                                        <p class="font-medium text-foreground">Grandparents and beyond</p>
-                                        <p class="text-muted-foreground">Add grandparents up to great-great-grandparents in the pedigree editor, or copy a whole side from a related pigeon. Ancestors behind a loft bird are saved on that bird, so its other offspring inherit them too.</p>
-                                    </div>
-                                </div>
-                                <Button v-if="form.isDirty" type="submit" variant="outline" data-next="pedigree" class="shrink-0" :disabled="form.processing">Save &amp; edit pedigree</Button>
-                                <Button v-else variant="outline" class="shrink-0" as-child>
-                                    <Link :href="editPedigree({ pigeon: pigeon.id }).url">Edit pedigree</Link>
-                                </Button>
-                            </div>
-                            <div class="grid gap-6 sm:grid-cols-2">
-                                <!-- Sire -->
-                                <div class="space-y-4 rounded-lg border border-border/70 p-4">
-                                    <div class="space-y-2 relative">
-                                        <Label for="sire_search">Sire (Male parent)</Label>
-                                        <Input
-                                            id="sire_search"
-                                            v-model="sireSearch"
-                                            @focus="showSireDropdown = true"
-                                            @blur="handleSireBlur"
-                                            placeholder="Search sires by name, ring, bloodline, or color..."
-                                            autocomplete="off"
-                                        />
-                                        <div
-                                            v-if="showSireDropdown && filteredSires.length > 0"
-                                            class="absolute z-50 w-full mt-1 bg-popover border rounded-lg shadow-lg max-h-60 overflow-auto"
-                                        >
-                                            <button
-                                                type="button"
-                                                @click="() => { sireId = ''; sireSearch = ''; showSireDropdown = false; }"
-                                                class="w-full px-4 py-2 text-left hover:bg-accent border-b focus:outline-none focus:bg-accent text-sm text-muted-foreground"
-                                            >
-                                                Unlinked / External
-                                            </button>
-                                            <button
-                                                v-for="sire in filteredSires"
-                                                :key="sire.id"
-                                                type="button"
-                                                @click="selectSire(sire)"
-                                                class="w-full px-4 py-3 text-left hover:bg-accent border-b last:border-b-0 focus:outline-none focus:bg-accent"
-                                            >
-                                                <PigeonSearchResult :pigeon="sire" />
-                                            </button>
-                                        </div>
-                                        <div v-if="showSireDropdown && filteredSires.length === 0" class="absolute z-50 w-full mt-1 bg-popover border rounded-lg shadow-lg p-4 text-center text-muted-foreground">
-                                            No sires found
-                                        </div>
-                                        <InputError :message="form.errors.sire_id" />
-                                    </div>
-                                    <div class="grid gap-2">
-                                        <Label for="sire_name">Sire name</Label>
-                                        <Input id="sire_name" v-model="form.sire_name" autocomplete="off" :readonly="sireFieldsReadonly" :class="sireFieldsReadonly ? 'bg-muted/50 cursor-not-allowed' : ''" />
-                                        <InputError :message="form.errors.sire_name" />
-                                    </div>
-                                    <div class="grid gap-2">
-                                        <Label for="sire_ring_number">Sire ring number</Label>
-                                        <Input id="sire_ring_number" v-model="form.sire_ring_number" autocomplete="off" :readonly="sireFieldsReadonly" :class="sireFieldsReadonly ? 'bg-muted/50 cursor-not-allowed' : ''" />
-                                        <InputError :message="form.errors.sire_ring_number" />
-                                    </div>
-                                    <div class="grid gap-2">
-                                        <Label for="sire_color">Sire color</Label>
-                                        <Input id="sire_color" v-model="form.sire_color" autocomplete="off" :readonly="sireFieldsReadonly" :class="sireFieldsReadonly ? 'bg-muted/50 cursor-not-allowed' : ''" />
-                                        <InputError :message="form.errors.sire_color" />
-                                    </div>
-                                    <div class="grid gap-2">
-                                        <Label v-if="sireFieldsReadonly" for="sire_notes">Sire notes <span class="font-normal text-muted-foreground">(private)</span></Label>
-                                        <Label v-else for="sire_notes">Sire remarks <span class="font-normal text-muted-foreground">(shown on pedigree)</span></Label>
-                                        <textarea id="sire_notes" v-model="form.sire_notes" rows="3" class="flex min-h-[80px] w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 placeholder:text-muted-foreground" />
-                                        <p class="text-xs text-muted-foreground">{{ sireFieldsReadonly ? "The pedigree shows the linked sire's own remarks." : 'Race results or key traits of this external sire.' }}</p>
-                                        <InputError :message="form.errors.sire_notes" />
-                                    </div>
-                                    <div v-if="!sireFieldsReadonly && outsideLinks.sire.length" class="grid gap-2 rounded-lg border border-gold/40 bg-secondary/50 p-3 text-sm">
-                                        <p class="flex gap-2"><Link2 class="mt-0.5 size-4 shrink-0 text-gold" />This sire is also recorded in the pedigrees of {{ listLabels(outsideLinks.sire) }}, matched by ring number.</p>
-                                        <label class="flex items-center gap-2 pl-6"><Checkbox v-model="form.sync_sire" />Update those records with changes made here</label>
-                                    </div>
-                                </div>
-                                <!-- Dam -->
-                                <div class="space-y-4 rounded-lg border border-border/70 p-4">
-                                    <div class="space-y-2 relative">
-                                        <Label for="dam_search">Dam (Female parent)</Label>
-                                        <Input
-                                            id="dam_search"
-                                            v-model="damSearch"
-                                            @focus="showDamDropdown = true"
-                                            @blur="handleDamBlur"
-                                            placeholder="Search dams by name, ring, bloodline, or color..."
-                                            autocomplete="off"
-                                        />
-                                        <div
-                                            v-if="showDamDropdown && filteredDams.length > 0"
-                                            class="absolute z-50 w-full mt-1 bg-popover border rounded-lg shadow-lg max-h-60 overflow-auto"
-                                        >
-                                            <button
-                                                type="button"
-                                                @click="() => { damId = ''; damSearch = ''; showDamDropdown = false; }"
-                                                class="w-full px-4 py-2 text-left hover:bg-accent border-b focus:outline-none focus:bg-accent text-sm text-muted-foreground"
-                                            >
-                                                Unlinked / External
-                                            </button>
-                                            <button
-                                                v-for="dam in filteredDams"
-                                                :key="dam.id"
-                                                type="button"
-                                                @click="selectDam(dam)"
-                                                class="w-full px-4 py-3 text-left hover:bg-accent border-b last:border-b-0 focus:outline-none focus:bg-accent"
-                                            >
-                                                <PigeonSearchResult :pigeon="dam" />
-                                            </button>
-                                        </div>
-                                        <div v-if="showDamDropdown && filteredDams.length === 0" class="absolute z-50 w-full mt-1 bg-popover border rounded-lg shadow-lg p-4 text-center text-muted-foreground">
-                                            No dams found
-                                        </div>
-                                        <InputError :message="form.errors.dam_id" />
-                                    </div>
-                                    <div class="grid gap-2">
-                                        <Label for="dam_name">Dam name</Label>
-                                        <Input id="dam_name" v-model="form.dam_name" autocomplete="off" :readonly="damFieldsReadonly" :class="damFieldsReadonly ? 'bg-muted/50 cursor-not-allowed' : ''" />
-                                        <InputError :message="form.errors.dam_name" />
-                                    </div>
-                                    <div class="grid gap-2">
-                                        <Label for="dam_ring_number">Dam ring number</Label>
-                                        <Input id="dam_ring_number" v-model="form.dam_ring_number" autocomplete="off" :readonly="damFieldsReadonly" :class="damFieldsReadonly ? 'bg-muted/50 cursor-not-allowed' : ''" />
-                                        <InputError :message="form.errors.dam_ring_number" />
-                                    </div>
-                                    <div class="grid gap-2">
-                                        <Label for="dam_color">Dam color</Label>
-                                        <Input id="dam_color" v-model="form.dam_color" autocomplete="off" :readonly="damFieldsReadonly" :class="damFieldsReadonly ? 'bg-muted/50 cursor-not-allowed' : ''" />
-                                        <InputError :message="form.errors.dam_color" />
-                                    </div>
-                                    <div class="grid gap-2">
-                                        <Label v-if="damFieldsReadonly" for="dam_notes">Dam notes <span class="font-normal text-muted-foreground">(private)</span></Label>
-                                        <Label v-else for="dam_notes">Dam remarks <span class="font-normal text-muted-foreground">(shown on pedigree)</span></Label>
-                                        <textarea id="dam_notes" v-model="form.dam_notes" rows="3" class="flex min-h-[80px] w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 placeholder:text-muted-foreground" />
-                                        <p class="text-xs text-muted-foreground">{{ damFieldsReadonly ? "The pedigree shows the linked dam's own remarks." : 'Race results or key traits of this external dam.' }}</p>
-                                        <InputError :message="form.errors.dam_notes" />
-                                    </div>
-                                    <div v-if="!damFieldsReadonly && outsideLinks.dam.length" class="grid gap-2 rounded-lg border border-gold/40 bg-secondary/50 p-3 text-sm">
-                                        <p class="flex gap-2"><Link2 class="mt-0.5 size-4 shrink-0 text-gold" />This dam is also recorded in the pedigrees of {{ listLabels(outsideLinks.dam) }}, matched by ring number.</p>
-                                        <label class="flex items-center gap-2 pl-6"><Checkbox v-model="form.sync_dam" />Update those records with changes made here</label>
-                                    </div>
-                                </div>
-                            </div>
-
-                            <!-- Who bred the bird: the user when both parents are their birds, otherwise whoever they enter -->
-                            <div v-if="form.sire_id && form.dam_id" class="flex items-start gap-3 rounded-lg border border-border/70 p-4 text-sm">
-                                <BadgeCheck class="mt-0.5 size-5 shrink-0 text-gold" />
-                                <div>
-                                    <p class="font-medium text-foreground">Bred in your loft</p>
-                                    <p class="text-muted-foreground">Both parents are your birds, so the pedigree names you as its breeder.</p>
-                                </div>
-                            </div>
-                            <div v-else class="grid gap-2 rounded-lg border border-border/70 p-4">
-                                <Label for="bred_by">Bred by</Label>
-                                <Input id="bred_by" v-model="form.bred_by" placeholder="Loft or breeder name" autocomplete="off" />
-                                <p class="text-xs text-muted-foreground">Not both parents are your birds, so the pedigree names you as its owner and shows who bred it.</p>
-                                <InputError :message="form.errors.bred_by" />
-                            </div>
-                        </section>
-
-                        <Separator />
-
-                        <!-- Photos -->
-                        <section class="space-y-6">
-                            <div class="space-y-2">
-                                <h2 class="text-lg font-semibold text-foreground">Photos</h2>
-                                <p class="text-sm text-muted-foreground">Add as many as you like. They are saved to your own Google Drive.</p>
-                            </div>
-                            <DriveConnectNotice v-if="!driveConnected" unsaved-changes />
-                            <div v-else class="grid gap-6">
+                        <div class="flex flex-col gap-2">
+                            <span class="text-sm font-semibold">Photos</span>
+                            <DriveConnectNotice
+                                v-if="!driveConnected"
+                                unsaved-changes
+                            />
+                            <template v-else>
                                 <PhotoListInput
                                     id="photos"
                                     v-model="form.photo_items"
                                     label="Pigeon photos"
-                                    description="Photos of the bird. The first is its main photo, shown on cards and on the pedigree. Cropping is optional."
+                                    description="The first is its main photo, shown in lists and on the pedigree. Saved to your own Google Drive."
                                     main
-                                    :error="fieldError('photos') ?? fieldError('photo_order')"
+                                    :error="
+                                        fieldError('photos') ??
+                                        fieldError('photo_order')
+                                    "
                                 />
                                 <PhotoListInput
                                     id="pedigree_images"
                                     v-model="form.certificate_items"
                                     label="Certificates & relatives' photos"
-                                    description="Say who each photo shows, and tick Show on pedigree for the ones you want on the pedigree, certificates included. The rest only you see. Pedigrees are never listed by search engines."
+                                    description="Say who each photo shows, and tick Show on pedigree for the ones you want on the pedigree, certificates included. The rest only you see."
                                     note="Is the relative already in your pigeon list? Add its photos on its own page instead, then tick it under Notable relatives in Edit pedigree, so it isn't shown twice. Photos and certificates you show on a parent from your loft already appear on this bird's pedigree."
                                     relations
-                                    :error="fieldError('pedigree_images') ?? fieldError('remove_pedigree')"
+                                    :error="
+                                        fieldError('pedigree_images') ??
+                                        fieldError('remove_pedigree')
+                                    "
                                 />
-                            </div>
-                        </section>
-
-                        <Separator />
-
-                        <!-- Sales Settings -->
-                        <section class="space-y-6">
-                            <div class="space-y-2">
-                                <h2 class="text-lg font-semibold text-foreground">Sales Settings</h2>
-                                <p class="text-sm text-muted-foreground">Mark this pigeon for sale and set pricing options.</p>
-                            </div>
-                            <div class="grid gap-6">
-                                <div class="flex items-center space-x-2">
-                                    <input id="for_sale" v-model="form.for_sale" type="checkbox" class="h-4 w-4 rounded border-input text-primary focus:ring-2 focus:ring-primary" />
-                                    <Label for="for_sale" class="font-medium">Mark as for sale</Label>
-                                </div>
-                                <div v-if="form.for_sale" class="space-y-4 rounded-lg border border-border/70 bg-muted/20 p-4">
-                                    <div class="grid gap-2 sm:w-1/2">
-                                        <Label for="sale_price">Sale Price ($)</Label>
-                                        <Input id="sale_price" v-model="form.sale_price" type="number" step="0.01" min="0" autocomplete="off" placeholder="0.00" />
-                                        <InputError :message="form.errors.sale_price" />
-                                    </div>
-                                    <div class="flex items-center space-x-2">
-                                        <input id="hide_price" v-model="form.hide_price" type="checkbox" class="h-4 w-4 rounded border-input text-primary focus:ring-2 focus:ring-primary" />
-                                        <Label for="hide_price" class="font-normal">Hide price (buyers must contact for pricing)</Label>
-                                    </div>
-                                    <div class="grid gap-2">
-                                        <Label for="sale_description">Sale Description</Label>
-                                        <textarea id="sale_description" v-model="form.sale_description" rows="3" class="flex min-h-[80px] w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 placeholder:text-muted-foreground" placeholder="Describe why this pigeon is for sale, special qualities, achievements, etc." />
-                                        <InputError :message="form.errors.sale_description" />
-                                    </div>
-                                </div>
-                            </div>
-                        </section>
-
-                        <FormActionBar
-                            :cancel-href="show({ pigeon: pigeon.id }).url"
-                            submit-label="Save changes"
-                            :processing="form.processing"
-                            :disabled="!!exactDuplicateMatch"
-                        />
-                    </form>
-                </CardContent>
-            </Card>
-        </div>
-
-        <!-- Similar matches warning dialog -->
-        <Dialog v-model:open="showDuplicateWarning">
-            <DialogContent class="sm:max-w-lg">
-                <DialogHeader>
-                    <DialogTitle class="flex items-center gap-2 text-amber-600">
-                        <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" viewBox="0 0 20 20" fill="currentColor">
-                            <path fill-rule="evenodd" d="M8.257 3.099c.765-1.36 2.722-1.36 3.486 0l5.58 9.92c.75 1.334-.213 2.98-1.742 2.98H4.42c-1.53 0-2.493-1.646-1.743-2.98l5.58-9.92zM11 13a1 1 0 11-2 0 1 1 0 012 0zm-1-8a1 1 0 00-1 1v3a1 1 0 002 0V6a1 1 0 00-1-1z" clip-rule="evenodd" />
-                        </svg>
-                        Possible duplicate found
-                    </DialogTitle>
-                    <DialogDescription>
-                        You already have pigeon(s) with similar ring numbers. Are you sure you want to update to this ring number?
-                    </DialogDescription>
-                </DialogHeader>
-
-                <div class="space-y-3 py-4">
-                    <div v-for="match in similarMatches" :key="match.pigeon.id" class="flex items-center gap-3 rounded-lg border p-3">
-                        <div v-if="match.pigeon.photo" class="h-12 w-12 flex-shrink-0 overflow-hidden rounded-full">
-                            <img :src="match.pigeon.photo" :alt="match.pigeon.ring_number" class="h-full w-full object-cover" />
+                            </template>
                         </div>
-                        <div v-else class="flex h-12 w-12 flex-shrink-0 items-center justify-center rounded-full bg-muted">
-                            <svg xmlns="http://www.w3.org/2000/svg" class="h-6 w-6 text-muted-foreground" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z" />
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 13a3 3 0 11-6 0 3 3 0 016 0z" />
-                            </svg>
-                        </div>
-                        <div class="flex-1 min-w-0">
-                            <p class="font-medium truncate">{{ match.pigeon.ring_number }}</p>
-                            <div class="flex items-center gap-2 text-sm text-muted-foreground">
-                                <span v-if="match.pigeon.name">{{ match.pigeon.name }}</span>
-                                <span v-if="match.pigeon.gender">• {{ match.pigeon.gender === 'male' ? 'Cock' : 'Hen' }}</span>
-                                <Badge v-if="match.pigeon.status" variant="secondary" class="text-xs">{{ match.pigeon.status }}</Badge>
+
+                        <template v-for="row in parentRows" :key="row.side">
+                            <label
+                                v-if="row.linked"
+                                class="flex flex-col gap-1.5 text-sm font-semibold"
+                            >
+                                <span
+                                    >Notes on the
+                                    {{ row.side }}
+                                    <span
+                                        class="font-normal text-muted-foreground"
+                                        >(private, on this bird's record)</span
+                                    ></span
+                                >
+                                <textarea
+                                    v-model="form[`${row.side}_notes`]"
+                                    rows="2"
+                                    :class="[TEXTAREA, 'bg-card font-normal']"
+                                />
+                                <InputError
+                                    :message="form.errors[`${row.side}_notes`]"
+                                />
+                            </label>
+                        </template>
+
+                        <div class="flex flex-col gap-3">
+                            <label
+                                class="flex items-center gap-2 text-sm font-semibold"
+                            >
+                                <input
+                                    v-model="form.for_sale"
+                                    type="checkbox"
+                                    class="size-4.5 rounded border-input"
+                                />
+                                For sale
+                            </label>
+                            <div
+                                v-if="form.for_sale"
+                                class="flex flex-col gap-3 rounded-xl bg-muted p-3"
+                            >
+                                <label
+                                    class="flex flex-col gap-1.5 text-sm font-semibold sm:w-1/2"
+                                >
+                                    Price ($)
+                                    <input
+                                        v-model="form.sale_price"
+                                        type="number"
+                                        step="0.01"
+                                        min="0"
+                                        inputmode="decimal"
+                                        :class="[INPUT, 'font-normal']"
+                                    />
+                                    <InputError
+                                        :message="form.errors.sale_price"
+                                    />
+                                </label>
+                                <label class="flex items-center gap-2 text-sm">
+                                    <input
+                                        v-model="form.hide_price"
+                                        type="checkbox"
+                                        class="size-4.5 rounded border-input"
+                                    />
+                                    Hide the price (buyers ask)
+                                </label>
+                                <label
+                                    class="flex flex-col gap-1.5 text-sm font-semibold"
+                                >
+                                    Sale description
+                                    <textarea
+                                        v-model="form.sale_description"
+                                        rows="3"
+                                        :class="[
+                                            TEXTAREA,
+                                            'bg-card font-normal',
+                                        ]"
+                                    />
+                                    <InputError
+                                        :message="form.errors.sale_description"
+                                    />
+                                </label>
                             </div>
-                            <p class="text-xs text-muted-foreground">{{ match.similarity }}% similar</p>
                         </div>
-                        <Link :href="showRoute({ pigeon: match.pigeon.id }).url" class="text-sm font-medium text-primary hover:underline">
-                            View
+                    </div>
+                </section>
+
+                <!-- Grandparents and beyond live in the pedigree editor -->
+                <button
+                    v-if="changes.length"
+                    type="submit"
+                    data-next="pedigree"
+                    class="flex items-center gap-2 self-start text-sm font-semibold hover:underline disabled:opacity-50"
+                    :disabled="form.processing || !!exactMatch"
+                >
+                    <Network class="size-4" aria-hidden="true" />
+                    Save and edit its ancestors
+                </button>
+                <Link
+                    v-else
+                    :href="editPedigree({ pigeon: pigeon.id }).url"
+                    class="flex items-center gap-2 self-start text-sm font-semibold hover:underline"
+                >
+                    <Network class="size-4" aria-hidden="true" />
+                    Edit its ancestors
+                </Link>
+
+                <div
+                    class="fixed inset-x-0 bottom-[calc(4rem+env(safe-area-inset-bottom))] z-30 flex flex-col gap-2 border-t bg-background/95 p-3 backdrop-blur md:sticky md:bottom-4 md:rounded-2xl md:border md:bg-card md:shadow-lg"
+                >
+                    <p
+                        class="truncate text-center text-[13px] text-muted-foreground"
+                        aria-live="polite"
+                    >
+                        {{
+                            changes.length
+                                ? `Changed: ${changes.join(', ')}`
+                                : 'Nothing changed yet'
+                        }}
+                    </p>
+                    <div class="flex gap-2">
+                        <Link
+                            :href="pigeonShow({ pigeon: pigeon.id }).url"
+                            class="flex h-13 flex-1 items-center justify-center rounded-xl border bg-card text-[15px] font-semibold hover:bg-accent"
+                        >
+                            Cancel
                         </Link>
+                        <button
+                            type="submit"
+                            class="flex h-13 flex-[1.2] items-center justify-center gap-2 rounded-xl bg-primary text-[15px] font-bold text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
+                            :disabled="form.processing || !!exactMatch"
+                        >
+                            <LoaderCircle
+                                v-if="form.processing"
+                                class="size-4 animate-spin"
+                                aria-hidden="true"
+                            />
+                            {{ saveLabel }}
+                        </button>
                     </div>
                 </div>
+            </form>
+        </div>
 
-                <DialogFooter class="gap-2 sm:gap-0">
-                    <Button variant="outline" @click="showDuplicateWarning = false">
-                        Cancel
-                    </Button>
-                    <Button @click="dismissDuplicateWarning">
-                        Continue anyway
-                    </Button>
-                </DialogFooter>
-            </DialogContent>
-        </Dialog>
+        <ParentPickerDialog
+            v-model:open="pickerOpen"
+            :side="pickerSide"
+            :options="
+                pickerSide === 'sire' ? parentOptions.sires : parentOptions.dams
+            "
+            :selected-id="pickerSide === 'sire' ? form.sire_id : form.dam_id"
+            :outside="outsideParent(pickerSide)"
+            @pick="pickParent"
+            @outside="typeParent"
+            @clear="clearParent"
+        />
     </AppLayout>
 </template>

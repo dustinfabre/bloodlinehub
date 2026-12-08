@@ -334,6 +334,9 @@ const stopSelecting = () => {
     selected.value = [];
 };
 
+// Bound with @click.capture: Inertia's Link runs its own click handler before
+// a plain @click, and visits the profile unless the event is already
+// prevented. Capturing lets us prevent it first when picking or selecting.
 const onRowClick = (event: MouseEvent, bird: ListPigeon) => {
     if (event.metaKey || event.ctrlKey || event.shiftKey) return;
     if (selecting.value) {
@@ -619,7 +622,7 @@ const searchedRing = computed(() => search.value.trim());
                                     ? selected.includes(bird.id)
                                     : undefined
                             "
-                            @click="onRowClick($event, bird)"
+                            @click.capture="onRowClick($event, bird)"
                         >
                             <!-- The whole row toggles; this only shows it -->
                             <span
