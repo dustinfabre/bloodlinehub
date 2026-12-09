@@ -12,12 +12,20 @@ abstract class Controller
      */
     protected function normalizeWebsite(Request $request, string $field = 'website'): void
     {
-        $value = trim((string) $request->input($field));
+        $request->merge([$field => self::withScheme($request->input($field))]);
+    }
+
+    /**
+     * "club.ph" -> "https://club.ph"; empty -> null; a value with a scheme is left as it is.
+     */
+    protected static function withScheme(mixed $url): ?string
+    {
+        $value = trim((string) $url);
 
         if ($value !== '' && ! preg_match('#^[a-z][a-z0-9+.-]*:#i', $value)) {
             $value = 'https://'.ltrim($value, '/');
         }
 
-        $request->merge([$field => $value === '' ? null : $value]);
+        return $value === '' ? null : $value;
     }
 }

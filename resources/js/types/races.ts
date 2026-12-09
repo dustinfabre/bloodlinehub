@@ -60,7 +60,14 @@ export interface RaceDetails {
     race_organizer_id: number | null;
     starts_on: string | null;
     ends_on: string | null;
+    links: RaceLink[];
     organizer: Organizer | null;
+}
+
+// A link on a race: its Facebook group, the race's results page, the user's loft profile, ...
+export interface RaceLink {
+    label: string | null;
+    url: string;
 }
 
 export interface Flight {

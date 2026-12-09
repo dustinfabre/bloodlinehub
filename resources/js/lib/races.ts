@@ -201,3 +201,22 @@ export const resultCell = (
         return { main: ordinal(result.home_order), sub: 'home', chip: null };
     return { main: 'Clocked', sub: '', chip: 'clocked' };
 };
+
+const hostOf = (url: string): string | null => {
+    try {
+        return new URL(url).hostname.replace(/^www\./, '');
+    } catch {
+        return null;
+    }
+};
+
+export const isFacebook = (url: string): boolean =>
+    /(^|\.)(facebook\.com|fb\.com|fb\.me)$/i.test(hostOf(url) ?? '');
+
+// What a race link says: its label, else "Facebook" or the site's name ("oneloftrace.live")
+export const linkLabel = (link: {
+    label: string | null;
+    url: string;
+}): string =>
+    link.label?.trim() ||
+    (isFacebook(link.url) ? 'Facebook' : (hostOf(link.url) ?? link.url));

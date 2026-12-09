@@ -158,6 +158,70 @@ class RaceTest extends TestCase
         $this->assertNull($bird->fresh()->location_id);
     }
 
+    public function test_a_race_keeps_its_links(): void
+    {
+        $results = 'https://oneloftrace.live/lofts/336?season=2990&tab=flights';
+
+        $this->actingAs($this->user)
+            ->post(route('races.store'), [
+                'kind' => 'one_loft',
+                'name' => 'Summer One-Loft 2026',
+                'links' => [
+                    // A bare address gets https://
+                    ['label' => ' Facebook group ', 'url' => 'facebook.com/groups/rockdove'],
+                    ['label' => '', 'url' => $results],
+                    // A row left empty is dropped
+                    ['label' => '', 'url' => ''],
+                ],
+            ])
+            ->assertSessionHasNoErrors();
+
+        $race = Race::sole();
+        $this->assertSame([
+            ['label' => 'Facebook group', 'url' => 'https://facebook.com/groups/rockdove'],
+            ['label' => null, 'url' => $results],
+        ], $race->links);
+
+        $this->actingAs($this->user)
+            ->get(route('races.show', $race))
+            ->assertInertia(fn (Assert $page) => $page
+                ->where('race.links.0.label', 'Facebook group')
+                ->where('race.links.1.url', $results));
+
+        // Editing replaces them; none left clears them
+        $this->actingAs($this->user)
+            ->patch(route('races.update', $race), ['name' => 'Summer One-Loft 2026', 'status' => 'active', 'links' => [['label' => 'My loft', 'url' => $results]]])
+            ->assertSessionHasNoErrors();
+        $this->assertSame([['label' => 'My loft', 'url' => $results]], $race->fresh()->links);
+
+        $this->actingAs($this->user)
+            ->patch(route('races.update', $race), ['name' => 'Summer One-Loft 2026', 'status' => 'active', 'links' => [['label' => '', 'url' => '']]])
+            ->assertSessionHasNoErrors();
+        $this->assertNull($race->fresh()->links);
+
+        $this->actingAs($this->user)
+            ->get(route('races.edit', $race))
+            ->assertInertia(fn (Assert $page) => $page->where('race.links', []));
+    }
+
+    public function test_race_links_must_be_web_addresses(): void
+    {
+        $race = $this->race(RaceKind::OneLoft);
+
+        $this->actingAs($this->user)
+            ->patch(route('races.update', $race), ['name' => 'X', 'status' => 'active', 'links' => [
+                ['label' => 'Bad', 'url' => 'javascript:alert(1)'],
+                ['label' => 'No address', 'url' => ''],
+            ]])
+            ->assertSessionHasErrors(['links.0.url', 'links.1.url']);
+
+        $this->actingAs($this->user)
+            ->patch(route('races.update', $race), ['name' => 'X', 'status' => 'active', 'links' => array_fill(0, 11, ['label' => null, 'url' => 'https://example.com'])])
+            ->assertSessionHasErrors('links');
+
+        $this->assertNull($race->fresh()->links);
+    }
+
     public function test_a_race_is_run_by_an_organizer_of_its_kind(): void
     {
         $club = RaceOrganizer::create(['user_id' => $this->user->id, 'kind' => 'club', 'name' => 'Manila RPC']);

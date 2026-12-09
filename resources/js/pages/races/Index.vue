@@ -214,6 +214,17 @@ const itemKey = (item: NeedsYouItem, index: number) =>
                     </p>
                 </div>
                 <div class="grid grid-cols-2 gap-2 sm:flex">
+                    <!-- Last on phones (a full row under the main actions), first beside them on wider screens -->
+                    <Button
+                        as-child
+                        variant="secondary"
+                        class="order-last col-span-2 h-11 border border-gold/50 font-semibold sm:order-first sm:col-span-1"
+                    >
+                        <Link :href="organizersIndex().url">
+                            <Flag class="size-4" />
+                            Clubs &amp; organizers
+                        </Link>
+                    </Button>
                     <Button
                         variant="outline"
                         class="h-11"
@@ -289,9 +300,7 @@ const itemKey = (item: NeedsYouItem, index: number) =>
                                 <strong>{{
                                     birds(item.pigeons.length)
                                 }}</strong>
-                                {{
-                                    item.pigeons.length === 1 ? 'is' : 'are'
-                                }}
+                                {{ item.pigeons.length === 1 ? 'is' : 'are' }}
                                 not home since
                                 {{ item.flight?.name ?? 'the last flight'
                                 }}<template v-if="item.flight?.flown_on">
@@ -300,9 +309,7 @@ const itemKey = (item: NeedsYouItem, index: number) =>
                                     }})</template
                                 >
                                 in {{ item.race.name }}. Mark
-                                {{
-                                    item.pigeons.length === 1 ? 'it' : 'them'
-                                }}
+                                {{ item.pigeons.length === 1 ? 'it' : 'them' }}
                                 missing?
                             </p>
                             <p
@@ -438,12 +445,6 @@ const itemKey = (item: NeedsYouItem, index: number) =>
                         <Checkbox v-model="activeOnly" />
                         Active only
                     </label>
-                    <Button as-child variant="ghost" size="sm">
-                        <Link :href="organizersIndex().url">
-                            <Flag class="size-4" />
-                            Clubs &amp; organizers
-                        </Link>
-                    </Button>
                 </div>
             </div>
 

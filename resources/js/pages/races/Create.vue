@@ -3,6 +3,7 @@
 import FormActionBar from '@/components/FormActionBar.vue';
 import InputError from '@/components/InputError.vue';
 import PigeonSearchResult from '@/components/PigeonSearchResult.vue';
+import RaceLinksField from '@/components/races/RaceLinksField.vue';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
@@ -87,6 +88,7 @@ const form = useForm({
     pigeon_ids: [] as number[],
     suggest_missing: true,
     notes: '',
+    links: [] as { label: string; url: string }[],
 });
 
 const kind = computed(
@@ -303,6 +305,11 @@ const lapError = (index: number, field: 'release_point' | 'distance') =>
                         <InputError :message="form.errors.starts_on" />
                     </div>
                 </div>
+                <RaceLinksField
+                    v-model="form.links"
+                    :errors="form.errors"
+                    class="border-t pt-4"
+                />
             </section>
 
             <!-- 3. Flights -->

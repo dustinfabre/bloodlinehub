@@ -25,13 +25,16 @@ import {
     formatDistance,
     formatPlace,
     formatSpeed,
+    isFacebook,
     KIND_TAGS,
     kindTagClass,
+    linkLabel,
     OUTCOME_CHIPS,
     parseDay,
     resultCell,
     today,
 } from '@/lib/races';
+import { safeHttpUrl } from '@/lib/utils';
 import { show as pigeonShow } from '@/routes/pigeons';
 import {
     edit as racesEdit,
@@ -61,7 +64,15 @@ import type {
     Winning,
 } from '@/types/races';
 import { Head, Link, router } from '@inertiajs/vue3';
-import { Pencil, Plus, Trash2, Trophy } from 'lucide-vue-next';
+import {
+    ExternalLink,
+    Facebook,
+    Globe,
+    Pencil,
+    Plus,
+    Trash2,
+    Trophy,
+} from 'lucide-vue-next';
 import { computed, onMounted, ref } from 'vue';
 
 const props = defineProps<{
@@ -457,6 +468,50 @@ const standingsMap = computed(() =>
                     <p v-if="subline" class="text-sm text-muted-foreground">
                         {{ subline }}
                     </p>
+                    <!-- The race's links: Facebook group, results page, loft profile... -->
+                    <ul
+                        v-if="race.links.length"
+                        aria-label="Links"
+                        class="flex flex-wrap gap-2 pt-1"
+                    >
+                        <li v-for="(link, index) in race.links" :key="index">
+                            <a
+                                :href="safeHttpUrl(link.url)"
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                class="inline-flex h-9 max-w-72 items-center gap-1.5 rounded-full border bg-card px-3 text-sm font-semibold hover:bg-accent"
+                            >
+                                <Facebook
+                                    v-if="isFacebook(link.url)"
+                                    class="size-4 flex-none text-[#1877f2]"
+                                    aria-hidden="true"
+                                />
+                                <Globe
+                                    v-else
+                                    class="size-4 flex-none text-muted-foreground"
+                                    aria-hidden="true"
+                                />
+                                <span class="truncate">{{
+                                    linkLabel(link)
+                                }}</span>
+                                <ExternalLink
+                                    class="size-3.5 flex-none text-muted-foreground"
+                                    aria-hidden="true"
+                                />
+                                <span class="sr-only"
+                                    >(opens in a new tab)</span
+                                >
+                            </a>
+                        </li>
+                    </ul>
+                    <Link
+                        v-else-if="race.kind === 'one_loft'"
+                        :href="racesEdit({ race: race.id }).url"
+                        class="inline-flex items-center gap-1 pt-1 text-sm font-semibold text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
+                    >
+                        <Plus class="size-3.5" />
+                        Add links (Facebook group, results page…)
+                    </Link>
                 </div>
                 <div class="flex flex-wrap gap-2">
                     <Button

@@ -1,8 +1,9 @@
 <script setup lang="ts">
-// A race's details: name, organizer, dates, status, fee and the missing rule. A club season, derby and training log
+// A race's details: name, organizer, dates, status, fee, links and the missing rule. A club season, derby and training log
 // can be turned into one another; a one-loft race stays one.
 import FormActionBar from '@/components/FormActionBar.vue';
 import InputError from '@/components/InputError.vue';
+import RaceLinksField from '@/components/races/RaceLinksField.vue';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import {
@@ -89,6 +90,10 @@ const form = useForm({
         : '') as number | '',
     suggest_missing: props.race.suggest_missing,
     notes: props.race.notes ?? '',
+    links: props.race.links.map((link) => ({
+        label: link.label ?? '',
+        url: link.url,
+    })),
 });
 
 const oneLoft = props.race.kind === 'one_loft';
@@ -367,6 +372,11 @@ const deleteRace = () => {
                         <InputError :message="form.errors.notes" />
                     </div>
                 </div>
+                <RaceLinksField
+                    v-model="form.links"
+                    :errors="form.errors"
+                    class="border-t pt-4"
+                />
             </section>
 
             <!-- Missing rule -->

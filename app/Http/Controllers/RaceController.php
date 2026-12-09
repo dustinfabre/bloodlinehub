@@ -29,6 +29,9 @@ use Inertia\Response;
  */
 class RaceController extends Controller
 {
+    // Links on one race (Facebook group, results page, loft profile, ...)
+    public const MAX_LINKS = 10;
+
     public function __construct(private RaceSheet $sheet) {}
 
     /**
@@ -69,6 +72,7 @@ class RaceController extends Controller
     {
         $userId = $request->user()->id;
         $kind = RaceKind::tryFrom((string) $request->input('kind'));
+        $this->normalizeLinks($request);
 
         $validated = $request->validate([
             'kind' => ['required', Rule::enum(RaceKind::class)],
@@ -184,6 +188,7 @@ class RaceController extends Controller
         // A club season, derby and training log can be turned into one another; a one-loft race stays one
         $kinds = $race->kind === RaceKind::OneLoft ? [RaceKind::OneLoft] : [RaceKind::Club, RaceKind::Derby, RaceKind::Training];
         $kind = RaceKind::tryFrom((string) $request->input('kind')) ?? $race->kind;
+        $this->normalizeLinks($request);
 
         $validated = $request->validate([
             'kind' => ['nullable', Rule::in(array_map(fn (RaceKind $kind) => $kind->value, $kinds))],
@@ -295,7 +300,29 @@ class RaceController extends Controller
             'entry_fee' => ['nullable', 'numeric', 'min:0', 'max:100000000'],
             'suggest_missing' => ['boolean'],
             'notes' => ['nullable', 'string', 'max:5000'],
+            'links' => ['nullable', 'array', 'max:'.self::MAX_LINKS],
+            'links.*.label' => ['nullable', 'string', 'max:60'],
+            'links.*.url' => ['required', 'string', 'max:2048', 'url:http,https'],
         ];
+    }
+
+    /**
+     * Links as typed: rows left empty are dropped, a bare address gets https:// ("facebook.com/groups/x").
+     */
+    private function normalizeLinks(Request $request): void
+    {
+        if (! is_array($links = $request->input('links'))) {
+            return;
+        }
+
+        $request->merge(['links' => collect($links)
+            ->map(fn ($link) => is_array($link) ? [
+                'label' => trim((string) ($link['label'] ?? '')) ?: null,
+                'url' => self::withScheme($link['url'] ?? null),
+            ] : $link)
+            ->reject(fn ($link) => is_array($link) && $link['label'] === null && $link['url'] === null)
+            ->values()
+            ->all()]);
     }
 
     /**
@@ -326,6 +353,10 @@ class RaceController extends Controller
             'entry_fee' => $validated['entry_fee'] ?? null,
             'suggest_missing' => $validated['suggest_missing'] ?? true,
             'notes' => $validated['notes'] ?? null,
+            'links' => array_map(
+                fn (array $link) => ['label' => $link['label'] ?? null, 'url' => $link['url']],
+                $validated['links'] ?? [],
+            ) ?: null,
         ];
     }
 
@@ -355,6 +386,7 @@ class RaceController extends Controller
             ...$race->only(['id', 'kind', 'name', 'year', 'status', 'field_size', 'entry_fee', 'suggest_missing', 'notes', 'race_organizer_id']),
             'starts_on' => $race->starts_on?->toDateString(),
             'ends_on' => $race->ends_on?->toDateString(),
+            'links' => $race->links ?? [],
             'organizer' => $race->organizer ? ['id' => $race->organizer->id, 'kind' => $race->organizer->kind->value, 'name' => $race->organizer->name] : null,
         ];
     }

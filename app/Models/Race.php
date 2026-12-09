@@ -29,6 +29,7 @@ class Race extends Model
         'entry_fee',
         'suggest_missing',
         'notes',
+        'links',
     ];
 
     protected $casts = [
@@ -39,6 +40,8 @@ class Race extends Model
         'field_size' => 'integer',
         'entry_fee' => 'decimal:2',
         'suggest_missing' => 'boolean',
+        // [{label: ?string, url: string}]
+        'links' => 'array',
     ];
 
     public function user(): BelongsTo
