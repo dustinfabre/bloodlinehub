@@ -1,5 +1,10 @@
 Rules for working on BloodlineHub (Laravel 12, Inertia v2, Vue 3, Tailwind v4, shadcn-vue).
 
+## Git
+
+- Commit and push straight to `main`. Don't create a feature branch or open a pull request unless asked.
+- Before pushing, pull with rebase (`git pull --rebase origin main`) so a commit already on the remote isn't lost or merged in a separate merge commit.
+
 ## Pigeon search results
 
 Every pigeon search or picker (search dropdowns, comboboxes, pick lists, checkbox lists for adding birds) shows its results in one standard format, the format of the breeders list on Create Pairing:
